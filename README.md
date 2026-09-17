@@ -1,36 +1,86 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# Team Wordle (Next.js + Supabase + Vercel)
 
-## Getting Started
+A beginner-friendly Wordle clone for ~100 teammates with a **live** leaderboard.
+Updates use Supabase Realtime WebSockets — **no polling**.
 
-First, run the development server:
+## What's in this repo
+
+| Path | Purpose |
+|------|---------|
+| `app/page.jsx` | Main game UI (name prompt, grid, keyboard) |
+| `components/WordleGrid.jsx` | 6×5 colored tile board |
+| `components/Keyboard.jsx` | On-screen keyboard |
+| `components/Leaderboard.jsx` | Live Realtime leaderboard |
+| `lib/supabase.js` | Supabase browser client + env var comments |
+| `lib/wordleLogic.js` | Coloring + ranking helpers |
+| `lib/words.js` | Shared secret word + guess dictionary |
+| `supabase/schema.sql` | Table + Realtime + RLS (paste into Supabase) |
+| `.env.local.example` | Env var template |
+
+---
+
+## Beginner checklist
+
+### 1. Create a free Supabase project and copy the URL + Anon Key
+
+1. Go to [https://supabase.com](https://supabase.com) and sign in (GitHub is fine).
+2. Click **New project** → pick an org → name it (e.g. `team-wordle`).
+3. Set a database password (save it somewhere safe — you rarely need it for this app).
+4. Wait until the project finishes provisioning.
+5. Open **Project Settings** (gear icon) → **API**.
+6. Copy:
+   - **Project URL** → this becomes `NEXT_PUBLIC_SUPABASE_URL`
+   - **anon public** key → this becomes `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+7. Do **not** use the `service_role` key in this app (it bypasses security).
+
+### 2. Run the SQL script in Supabase
+
+1. In your Supabase project, open **SQL Editor** → **New query**.
+2. Open `supabase/schema.sql` from this repo, copy **everything**, paste into the editor.
+3. Click **Run**.
+4. Confirm success (no red errors).
+5. Optional check: **Table Editor** should show a `player_scores` table.
+6. Optional check: **Database → Publications** (or Realtime settings) should include `player_scores`.
+
+### 3. Run locally (optional but recommended)
 
 ```bash
+cp .env.local.example .env.local
+# Edit .env.local and paste your real URL + anon key
+
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+> Need Node **20+** (Next.js 16 requirement). Check with `node -v`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 4. Paste API keys into Vercel, then deploy
 
-## Learn More
+1. Push this repo to GitHub (or import the folder in the Vercel dashboard).
+2. Go to [https://vercel.com](https://vercel.com) → **Add New…** → **Project** → import the repo.
+3. Before deploying, open **Environment Variables** and add:
+   - `NEXT_PUBLIC_SUPABASE_URL` = your Project URL
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` = your anon key  
+   Apply them to **Production**, **Preview**, and **Development**.
+4. Click **Deploy**.
+5. After deploy, open your `*.vercel.app` URL and play — open a second browser/incognito window to watch the leaderboard update live.
 
-To learn more about Next.js, take a look at the following resources:
+---
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Customize the secret word
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Edit `lib/words.js`:
 
-## Deploy on Vercel
+```js
+export const TARGET_WORD = "REACT"; // shared answer for everyone
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Leave it as `null` to auto-pick a daily shared word from the list.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## Security note (team events)
+
+RLS policies in `schema.sql` allow **public** read/write with the anon key so setup stays simple for a friendly internal game. Anyone who has your anon key + URL can write scores. That is OK for a casual team Wordle; do not store private data this way.

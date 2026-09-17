@@ -1,0 +1,357 @@
+"use client";
+
+/**
+ * /room/[code] — Player game view
+ * --------------------------------
+ * Lobby waits for room.status === 'active' via Realtime.
+ * Then progressive Wordle (5→6→7) with live score sync.
+ *
+ * Realtime rule: always `.on(...).subscribe()` — never subscribe first.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
+import WordleEngine from "@/components/WordleEngine";
+import RoomCountdown from "@/components/RoomCountdown";
+import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
+import { getGuestSession } from "@/lib/session";
+import {
+  MAX_ATTEMPTS,
+  wordLengthForLevel,
+  secondsRemaining,
+} from "@/lib/wordleLogic";
+import { sortPlayersByScore } from "@/lib/scoring";
+import { normalizeWord, MAX_LEVEL } from "@/lib/words";
+
+export default function RoomPlayerPage() {
+  const { code } = useParams();
+  const router = useRouter();
+  const roomCode = String(code || "").toUpperCase();
+
+  const [room, setRoom] = useState(null);
+  const [wordsByLevel, setWordsByLevel] = useState({});
+  const [stateRow, setStateRow] = useState(null);
+  const [standings, setStandings] = useState([]);
+  const [playerId, setPlayerId] = useState(null);
+  const [displayName, setDisplayName] = useState("");
+
+  const [currentGuess, setCurrentGuess] = useState("");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [shakeRow, setShakeRow] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const level = stateRow?.current_level || 1;
+  const wordLength = wordLengthForLevel(level);
+  const targetWord = wordsByLevel[level] || "";
+  const levelData = stateRow?.guesses_json?.levels?.[String(level)] || {
+    guesses: [],
+    solved: false,
+    attempts: 0,
+  };
+  const guesses = useMemo(() => levelData.guesses || [], [levelData.guesses]);
+  const gameLocked =
+    !room ||
+    room.status !== "active" ||
+    stateRow?.is_finished ||
+    secondsRemaining(room?.started_at, room?.duration_seconds) <= 0;
+
+  // Resolve identity (auth user OR guest)
+  useEffect(() => {
+    async function resolveIdentity() {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.user) {
+        setPlayerId(data.session.user.id);
+        setDisplayName(data.session.user.email?.split("@")[0] || "Player");
+        return;
+      }
+      const guest = getGuestSession();
+      if (!guest) {
+        router.replace("/login");
+        return;
+      }
+      setPlayerId(guest.id);
+      setDisplayName(guest.displayName);
+    }
+    if (isSupabaseConfigured) resolveIdentity();
+  }, [router]);
+
+  // Load room + words + player state; subscribe to room + standings
+  useEffect(() => {
+    if (!playerId || !isSupabaseConfigured) return;
+
+    let roomChannel;
+    let standingsChannel;
+    let cancelled = false;
+
+    async function bootstrap() {
+      setLoading(true);
+      setError("");
+
+      const { data: roomRow, error: roomErr } = await supabase
+        .from("rooms")
+        .select("*")
+        .eq("code", roomCode)
+        .maybeSingle();
+
+      if (roomErr || !roomRow) {
+        setError(roomErr?.message || "Room not found");
+        setLoading(false);
+        return;
+      }
+      if (cancelled) return;
+      setRoom(roomRow);
+
+      const { data: words } = await supabase
+        .from("room_words")
+        .select("level, target_word")
+        .eq("room_id", roomRow.id);
+
+      const map = {};
+      for (const w of words || []) {
+        map[w.level] = normalizeWord(w.target_word);
+      }
+      setWordsByLevel(map);
+
+      const { data: myState, error: stErr } = await supabase
+        .from("player_game_states")
+        .select("*")
+        .eq("room_id", roomRow.id)
+        .eq("player_identifier", playerId)
+        .maybeSingle();
+
+      if (stErr) {
+        setError(stErr.message);
+        setLoading(false);
+        return;
+      }
+
+      if (!myState) {
+        setError("You have not joined this room yet. Go back to the lobby.");
+        setLoading(false);
+        return;
+      }
+      setStateRow(myState);
+      if (myState.display_name) setDisplayName(myState.display_name);
+
+      const { data: allPlayers } = await supabase
+        .from("player_game_states")
+        .select("id, display_name, current_level, total_score, is_finished")
+        .eq("room_id", roomRow.id);
+      setStandings(sortPlayersByScore(allPlayers || []));
+
+      // Realtime: room status / start time (handlers BEFORE subscribe)
+      roomChannel = subscribeToTable({
+        channelName: `room-${roomRow.id}`,
+        table: "rooms",
+        filter: `id=eq.${roomRow.id}`,
+        onChange: (payload) => {
+          if (payload.new) setRoom(payload.new);
+        },
+      });
+
+      standingsChannel = subscribeToTable({
+        channelName: `standings-${roomRow.id}`,
+        table: "player_game_states",
+        filter: `room_id=eq.${roomRow.id}`,
+        onChange: (payload) => {
+          setStandings((prev) => {
+            let next = [...prev];
+            const row = payload.new || payload.old;
+            if (payload.eventType === "DELETE") {
+              return sortPlayersByScore(next.filter((r) => r.id !== payload.old.id));
+            }
+            const i = next.findIndex((r) => r.id === row.id);
+            const slim = {
+              id: payload.new.id,
+              display_name: payload.new.display_name,
+              current_level: payload.new.current_level,
+              total_score: payload.new.total_score,
+              is_finished: payload.new.is_finished,
+            };
+            if (i >= 0) next[i] = slim;
+            else next.push(slim);
+
+            // Keep our full state row fresh too
+            if (payload.new.player_identifier === playerId) {
+              setStateRow(payload.new);
+            }
+            return sortPlayersByScore(next);
+          });
+        },
+      });
+
+      setLoading(false);
+    }
+
+    bootstrap();
+    return () => {
+      cancelled = true;
+      if (roomChannel) supabase.removeChannel(roomChannel);
+      if (standingsChannel) supabase.removeChannel(standingsChannel);
+    };
+  }, [playerId, roomCode]);
+
+  const persistState = useCallback(
+    async (patch) => {
+      if (!stateRow?.id) return null;
+      const { data, error: upErr } = await supabase
+        .from("player_game_states")
+        .update(patch)
+        .eq("id", stateRow.id)
+        .select("*")
+        .single();
+      if (upErr) {
+        console.error(upErr);
+        setStatusMsg(upErr.message);
+        return null;
+      }
+      setStateRow(data);
+      return data;
+    },
+    [stateRow]
+  );
+
+  const finishPlayer = useCallback(
+    async (reason) => {
+      setStatusMsg(reason);
+      await persistState({ is_finished: true });
+    },
+    [persistState]
+  );
+
+  const onTimerExpire = useCallback(() => {
+    if (stateRow && !stateRow.is_finished) {
+      finishPlayer("Time is up!");
+    }
+  }, [finishPlayer, stateRow]);
+
+  if (!isSupabaseConfigured) {
+    return (
+      <main className="p-8">
+        <p>Configure Supabase env vars first.</p>
+      </main>
+    );
+  }
+
+  if (loading) {
+    return (
+      <main className="flex min-h-full items-center justify-center p-8 text-ink/60">
+        Loading room {roomCode}…
+      </main>
+    );
+  }
+
+  if (error) {
+    return (
+      <main className="mx-auto max-w-lg p-8">
+        <p className="text-red-700">{error}</p>
+        <Link href="/" className="mt-4 inline-block underline">
+          Back to lobby
+        </Link>
+      </main>
+    );
+  }
+
+  // ----- LOBBY -----
+  if (room.status === "lobby") {
+    return (
+      <main className="relative flex min-h-full flex-1 flex-col items-center justify-center px-4">
+        <div className="pointer-events-none absolute inset-0 bg-hero" aria-hidden />
+        <div className="relative z-10 max-w-md text-center">
+          <p className="text-sm font-semibold uppercase tracking-[0.2em] text-accent">Lobby</p>
+          <h1 className="mt-2 font-display text-4xl text-ink">{roomCode}</h1>
+          <p className="mt-3 text-ink/65">
+            Hi <strong>{displayName}</strong> — waiting for the admin to start the game.
+            Timer will be {Math.round(room.duration_seconds / 60)} minutes.
+          </p>
+          <p className="mt-6 text-sm text-ink/45">● Listening for live start via Realtime…</p>
+          <Link href="/" className="mt-8 inline-block text-sm underline text-ink/60">
+            Leave lobby
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  // ----- ACTIVE / FINISHED GAME -----
+  return (
+    <main className="relative flex min-h-full flex-1 flex-col">
+      <div className="pointer-events-none absolute inset-0 bg-hero opacity-80" aria-hidden />
+      <header className="relative z-10 border-b border-ink/10 bg-cream/80 backdrop-blur">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div>
+            <h1 className="font-display text-xl text-ink">
+              {roomCode} · Level {level}/{MAX_LEVEL}
+            </h1>
+            <p className="text-xs text-ink/55">
+              {displayName} · {stateRow?.total_score || 0} pts · {wordLength}-letter word
+            </p>
+          </div>
+          {room.status === "active" && room.started_at ? (
+            <RoomCountdown
+              startedAt={room.started_at}
+              durationSeconds={room.duration_seconds}
+              onExpire={onTimerExpire}
+            />
+          ) : (
+            <span className="text-sm font-semibold text-ink/50">Finished</span>
+          )}
+        </div>
+      </header>
+
+      <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-4 py-6 lg:flex-row">
+        <section className="flex flex-1 flex-col items-center gap-5">
+          {stateRow?.is_finished || room.status === "finished" ? (
+            <div className="rounded-lg bg-white/90 px-4 py-3 text-center text-sm text-ink">
+              <p className="font-semibold">{statusMsg || "Your run is over."}</p>
+              <p className="mt-1 text-ink/55">Final score: {stateRow?.total_score || 0}</p>
+            </div>
+          ) : null}
+
+          <WordleEngine
+            gameLocked={gameLocked}
+            targetWord={targetWord}
+            targetWordsByLevel={wordsByLevel}
+            wordLength={wordLength}
+            level={level}
+            guesses={guesses}
+            levelData={levelData}
+            stateRow={stateRow}
+            persistState={persistState}
+            currentGuess={currentGuess}
+            setCurrentGuess={setCurrentGuess}
+            statusMsg={statusMsg}
+            setStatusMsg={setStatusMsg}
+            shakeRow={shakeRow}
+            setShakeRow={setShakeRow}
+          />
+        </section>
+
+        <aside className="w-full lg:max-w-xs">
+          <h2 className="font-display text-lg text-ink">Standings</h2>
+          <ol className="mt-3 flex flex-col gap-2">
+            {standings.map((p, i) => (
+              <li
+                key={p.id}
+                className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${
+                  p.display_name === displayName ? "bg-accent/15" : "bg-white/70"
+                }`}
+              >
+                <span>
+                  <span className="mr-2 text-ink/40">{i + 1}.</span>
+                  {p.display_name}
+                  {p.is_finished ? " · done" : ""}
+                </span>
+                <span className="font-mono font-semibold">
+                  {p.total_score} · L{p.current_level}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </aside>
+      </div>
+    </main>
+  );
+}
