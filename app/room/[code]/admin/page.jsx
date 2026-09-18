@@ -8,8 +8,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminDashboard from "@/components/AdminDashboard";
+import BingoAdminDashboard from "@/components/BingoAdminDashboard";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
+import { shuffleBingoCard } from "@/lib/bingoScoring";
 
 export default function RoomAdminPage() {
   const { code } = useParams();
@@ -89,6 +91,58 @@ export default function RoomAdminPage() {
     if (!room || !isRoomOwner) return;
     setBusy(true);
     setMessage("");
+    if (room.game_type === "bingo") {
+      const { data: players, error: playersError } = await supabase
+        .from("player_game_states")
+        .select("id, player_identifier")
+        .eq("room_id", room.id);
+      if (playersError) {
+        setBusy(false);
+        setMessage(playersError.message);
+        return;
+      }
+      const turnOrder = (players || []).sort(() => Math.random() - 0.5).map((player) => player.player_identifier);
+      const stateResults = await Promise.all(
+        (players || []).map((player) =>
+          supabase
+            .from("player_game_states")
+            .update({
+              bingo_card: shuffleBingoCard(room.bingo_size),
+              completed_lines: 0,
+              total_score: 0,
+              is_finished: false,
+            })
+            .eq("id", player.id)
+        )
+      );
+      const stateError = stateResults.find(({ error }) => error)?.error;
+      if (stateError) {
+        setBusy(false);
+        setMessage(stateError.message);
+        return;
+      }
+      const { data, error } = await supabase
+        .from("rooms")
+        .update({
+          status: "active",
+          started_at: new Date().toISOString(),
+          turn_order: turnOrder,
+          current_turn_index: 0,
+          called_numbers: [],
+          turn_expires_at: turnOrder.length ? new Date(Date.now() + 20000).toISOString() : null,
+        })
+        .eq("id", room.id)
+        .eq("admin_id", profile.id)
+        .select("*")
+        .single();
+      setBusy(false);
+      if (error) setMessage(error.message);
+      else {
+        setRoom(data);
+        setMessage("Bingo started — turns are live for everyone.");
+      }
+      return;
+    }
     const { data, error } = await supabase
       .from("rooms")
       .update({
@@ -219,11 +273,15 @@ export default function RoomAdminPage() {
 
         {message ? <p className="mb-4 text-sm text-ink/70">{message}</p> : null}
 
-        <AdminDashboard
-          roomId={room.id}
-          roomCode={roomCode}
-          canEditWords={isRoomOwner && room.status === "lobby"}
-        />
+        {room.game_type === "bingo" ? (
+          <BingoAdminDashboard room={room} roomCode={roomCode} canControl={isRoomOwner} />
+        ) : (
+          <AdminDashboard
+            roomId={room.id}
+            roomCode={roomCode}
+            canEditWords={isRoomOwner && room.status === "lobby"}
+          />
+        )}
       </div>
     </main>
   );

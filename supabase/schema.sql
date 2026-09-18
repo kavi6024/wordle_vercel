@@ -54,17 +54,35 @@ create table if not exists public.rooms (
   admin_id uuid references public.profiles (id) on delete set null,
   status text not null default 'lobby'
     check (status in ('lobby', 'active', 'finished')),
+  game_type text not null default 'wordle'
+    check (game_type in ('wordle', 'bingo')),
+  bingo_size integer not null default 5
+    check (bingo_size between 3 and 10),
   duration_seconds integer not null default 300 check (duration_seconds > 0),
   started_at timestamptz,
+  turn_order uuid[] not null default '{}',
+  current_turn_index integer not null default 0,
+  called_numbers integer[] not null default '{}',
+  turn_expires_at timestamptz,
   created_at timestamptz not null default now()
 );
 
 alter table public.rooms add column if not exists code text;
 alter table public.rooms add column if not exists admin_id uuid references public.profiles (id) on delete set null;
 alter table public.rooms add column if not exists status text not null default 'lobby';
+alter table public.rooms add column if not exists game_type text not null default 'wordle';
+alter table public.rooms add column if not exists bingo_size integer not null default 5;
 alter table public.rooms add column if not exists duration_seconds integer not null default 300;
 alter table public.rooms add column if not exists started_at timestamptz;
+alter table public.rooms add column if not exists turn_order uuid[] not null default '{}';
+alter table public.rooms add column if not exists current_turn_index integer not null default 0;
+alter table public.rooms add column if not exists called_numbers integer[] not null default '{}';
+alter table public.rooms add column if not exists turn_expires_at timestamptz;
 alter table public.rooms add column if not exists created_at timestamptz not null default now();
+alter table public.rooms drop constraint if exists rooms_game_type_check;
+alter table public.rooms add constraint rooms_game_type_check check (game_type in ('wordle', 'bingo'));
+alter table public.rooms drop constraint if exists rooms_bingo_size_check;
+alter table public.rooms add constraint rooms_bingo_size_check check (bingo_size between 3 and 10);
 create unique index if not exists rooms_code_unique_idx on public.rooms (code);
 create index if not exists rooms_admin_id_idx on public.rooms (admin_id);
 
@@ -92,6 +110,8 @@ create table if not exists public.player_game_states (
   current_level integer not null default 1,
   total_score integer not null default 0,
   is_finished boolean not null default false,
+  bingo_card integer[],
+  completed_lines integer not null default 0,
   guesses_json jsonb not null default '{"levels":{}}'::jsonb,
   updated_at timestamptz not null default now(),
   unique (room_id, player_identifier)
@@ -103,6 +123,8 @@ alter table public.player_game_states add column if not exists display_name text
 alter table public.player_game_states add column if not exists current_level integer not null default 1;
 alter table public.player_game_states add column if not exists total_score integer not null default 0;
 alter table public.player_game_states add column if not exists is_finished boolean not null default false;
+alter table public.player_game_states add column if not exists bingo_card integer[];
+alter table public.player_game_states add column if not exists completed_lines integer not null default 0;
 alter table public.player_game_states add column if not exists guesses_json jsonb not null default '{"levels":{}}'::jsonb;
 alter table public.player_game_states add column if not exists updated_at timestamptz not null default now();
 create unique index if not exists player_game_states_room_player_unique_idx
@@ -248,6 +270,141 @@ create policy pgs_update_own on public.player_game_states
     player_identifier = auth.uid()::text
     or exists (select 1 from public.rooms r where r.id = room_id and r.admin_id = auth.uid())
   );
+
+-- Bingo turn operations are atomic so concurrent clients cannot claim one turn twice.
+create or replace function public.bingo_call_number(
+  p_room_id uuid,
+  p_player_identifier text,
+  p_number integer
+)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+  player_state record;
+  line_count integer;
+  next_room public.rooms;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'bingo' or current_room.status <> 'active' then
+    raise exception 'Bingo room is not active';
+  end if;
+  if current_room.turn_order is null or array_length(current_room.turn_order, 1) is null then
+    raise exception 'Bingo turn order is empty';
+  end if;
+  if current_room.turn_order[current_room.current_turn_index + 1] <> p_player_identifier::uuid then
+    raise exception 'It is not your turn';
+  end if;
+  if p_number < 1 or p_number > current_room.bingo_size * current_room.bingo_size
+    or p_number = any(coalesce(current_room.called_numbers, '{}')) then
+    raise exception 'That number has already been called';
+  end if;
+
+  update public.rooms
+  set called_numbers = array_append(coalesce(called_numbers, '{}'), p_number),
+      current_turn_index = (current_turn_index + 1) % array_length(turn_order, 1),
+      turn_expires_at = now() + interval '20 seconds'
+  where id = p_room_id;
+
+  select * into current_room from public.rooms where id = p_room_id;
+
+  for player_state in
+    select id, bingo_card from public.player_game_states where room_id = p_room_id
+  loop
+    select count(*) into line_count from (
+      select rows.row_index
+      from generate_series(0, current_room.bingo_size - 1) as rows(row_index)
+      where not exists (
+        select 1
+        from generate_series(
+          rows.row_index * current_room.bingo_size + 1,
+          rows.row_index * current_room.bingo_size + current_room.bingo_size
+        ) as cells(cell_index)
+        where not (player_state.bingo_card[cells.cell_index] = any(current_room.called_numbers))
+      )
+      union all
+      select columns.column_index
+      from generate_series(0, current_room.bingo_size - 1) as columns(column_index)
+      where not exists (
+        select 1
+        from generate_series(0, current_room.bingo_size - 1) as rows(row_index)
+        where not (
+          player_state.bingo_card[rows.row_index * current_room.bingo_size + columns.column_index + 1]
+          = any(current_room.called_numbers)
+        )
+      )
+      union all
+      select 0
+      where not exists (
+        select 1
+        from generate_series(0, current_room.bingo_size - 1) as diagonal(index)
+        where not (
+          player_state.bingo_card[diagonal.index * (current_room.bingo_size + 1) + 1]
+          = any(current_room.called_numbers)
+        )
+      )
+      union all
+      select 1
+      where not exists (
+        select 1
+        from generate_series(0, current_room.bingo_size - 1) as diagonal(index)
+        where not (
+          player_state.bingo_card[diagonal.index * (current_room.bingo_size - 1) + current_room.bingo_size]
+          = any(current_room.called_numbers)
+        )
+      )
+    ) completed;
+
+    update public.player_game_states
+    set completed_lines = line_count,
+        total_score = line_count,
+        is_finished = line_count >= 5
+    where id = player_state.id;
+  end loop;
+
+  if exists (
+    select 1 from public.player_game_states
+    where room_id = p_room_id and completed_lines >= 5
+  ) then
+    update public.rooms set status = 'finished' where id = p_room_id;
+  end if;
+
+  select * into next_room from public.rooms where id = p_room_id;
+  return next_room;
+end;
+$$;
+
+create or replace function public.bingo_advance_turn(p_room_id uuid)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'bingo' or current_room.status <> 'active'
+    or current_room.turn_expires_at is null or current_room.turn_expires_at > now()
+    or array_length(current_room.turn_order, 1) is null then
+    return current_room;
+  end if;
+
+  update public.rooms
+  set current_turn_index = (current_turn_index + 1) % array_length(turn_order, 1),
+      turn_expires_at = now() + interval '20 seconds'
+  where id = p_room_id;
+
+  select * into current_room from public.rooms where id = p_room_id;
+  return current_room;
+end;
+$$;
+
+grant execute on function public.bingo_call_number(uuid, text, integer) to anon, authenticated;
+grant execute on function public.bingo_advance_turn(uuid) to anon, authenticated;
 
 drop policy if exists player_scores_select_all on public.player_scores;
 drop policy if exists player_scores_insert_all on public.player_scores;

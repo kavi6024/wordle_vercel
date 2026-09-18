@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import WordleEngine from "@/components/WordleEngine";
+import BingoEngine from "@/components/BingoEngine";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
 import { getGuestSession } from "@/lib/session";
@@ -227,6 +228,10 @@ export default function RoomPlayerPage() {
     }
   }, [finishPlayer, stateRow]);
 
+  const onBingoRoomChange = useCallback((nextRoom) => {
+    if (nextRoom) setRoom(nextRoom);
+  }, []);
+
   if (!isSupabaseConfigured) {
     return (
       <main className="p-8">
@@ -283,10 +288,11 @@ export default function RoomPlayerPage() {
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
             <h1 className="font-display text-xl text-ink">
-              {roomCode} · Level {level}/{MAX_LEVEL}
+              {roomCode} · {room.game_type === "bingo" ? "Bingo" : `Level ${level}/${MAX_LEVEL}`}
             </h1>
             <p className="text-xs text-ink/55">
-              {displayName} · {stateRow?.total_score || 0} pts · {wordLength}-letter word
+              {displayName} · {stateRow?.total_score || 0} pts ·{" "}
+              {room.game_type === "bingo" ? `${stateRow?.completed_lines || 0} lines` : `${wordLength}-letter word`}
             </p>
           </div>
           {room.status === "active" && room.started_at ? (
@@ -310,23 +316,32 @@ export default function RoomPlayerPage() {
             </div>
           ) : null}
 
-          <WordleEngine
-            gameLocked={gameLocked}
-            targetWord={targetWord}
-            targetWordsByLevel={wordsByLevel}
-            wordLength={wordLength}
-            level={level}
-            guesses={guesses}
-            levelData={levelData}
-            stateRow={stateRow}
-            persistState={persistState}
-            currentGuess={currentGuess}
-            setCurrentGuess={setCurrentGuess}
-            statusMsg={statusMsg}
-            setStatusMsg={setStatusMsg}
-            shakeRow={shakeRow}
-            setShakeRow={setShakeRow}
-          />
+          {room.game_type === "bingo" ? (
+            <BingoEngine
+              room={room}
+              stateRow={stateRow}
+              playerId={playerId}
+              onRoomChange={onBingoRoomChange}
+            />
+          ) : (
+            <WordleEngine
+              gameLocked={gameLocked}
+              targetWord={targetWord}
+              targetWordsByLevel={wordsByLevel}
+              wordLength={wordLength}
+              level={level}
+              guesses={guesses}
+              levelData={levelData}
+              stateRow={stateRow}
+              persistState={persistState}
+              currentGuess={currentGuess}
+              setCurrentGuess={setCurrentGuess}
+              statusMsg={statusMsg}
+              setStatusMsg={setStatusMsg}
+              shakeRow={shakeRow}
+              setShakeRow={setShakeRow}
+            />
+          )}
         </section>
 
         <aside className="w-full lg:max-w-xs">

@@ -18,6 +18,12 @@ import {
   normalizeRoomCode,
 } from "@/lib/session";
 import { pickAnswerForLevel, MAX_LEVEL, normalizeWord } from "@/lib/words";
+import {
+  DEFAULT_BINGO_SIZE,
+  MAX_BINGO_SIZE,
+  MIN_BINGO_SIZE,
+  normalizeBingoSize,
+} from "@/lib/bingoScoring";
 
 export default function HomePage() {
   const router = useRouter();
@@ -29,6 +35,8 @@ export default function HomePage() {
   const [joinCode, setJoinCode] = useState("");
   const [joinName, setJoinName] = useState("");
   const [durationMin, setDurationMin] = useState(5);
+  const [gameType, setGameType] = useState("wordle");
+  const [bingoSize, setBingoSize] = useState(DEFAULT_BINGO_SIZE);
   const [message, setMessage] = useState("");
   const [joinError, setJoinError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -90,6 +98,8 @@ export default function HomePage() {
             code,
             admin_id: user.id,
             status: "lobby",
+            game_type: gameType,
+            bingo_size: gameType === "bingo" ? normalizeBingoSize(bingoSize) : DEFAULT_BINGO_SIZE,
             duration_seconds: Math.max(60, Number(durationMin) * 60),
           })
           .select("*")
@@ -107,16 +117,18 @@ export default function HomePage() {
       }
       if (!room) throw new Error("Could not allocate a unique room code.");
 
-      const words = [];
-      for (let level = 1; level <= MAX_LEVEL; level++) {
-        words.push({
-          room_id: room.id,
-          level,
-          target_word: normalizeWord(pickAnswerForLevel(level, room.id)),
-        });
+      if (gameType === "wordle") {
+        const words = [];
+        for (let level = 1; level <= MAX_LEVEL; level++) {
+          words.push({
+            room_id: room.id,
+            level,
+            target_word: normalizeWord(pickAnswerForLevel(level, room.id)),
+          });
+        }
+        const { error: wErr } = await supabase.from("room_words").insert(words);
+        if (wErr) throw wErr;
       }
-      const { error: wErr } = await supabase.from("room_words").insert(words);
-      if (wErr) throw wErr;
 
       router.push(`/room/${room.code}/admin`);
     } catch (err) {
@@ -287,10 +299,41 @@ export default function HomePage() {
         <section className="rounded-2xl border border-ink/10 bg-white/80 p-6 shadow-sm">
           <h2 className="font-display text-xl text-ink">Create a room</h2>
           <p className="mt-1 text-sm text-ink/55">
-            Admins set a global timer. Levels: 5 → 6 → 7 letter words. Same words for everyone.
+            Host a classic Wordle race or a turn-based customizable Bingo room.
           </p>
           {isAdmin ? (
             <form onSubmit={createRoom} className="mt-5 flex flex-col gap-3">
+              <label className="text-sm font-medium text-ink" htmlFor="game-type">
+                Game mode
+              </label>
+              <select
+                id="game-type"
+                value={gameType}
+                onChange={(e) => setGameType(e.target.value)}
+                className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
+              >
+                <option value="wordle">Wordle</option>
+                <option value="bingo">Custom Bingo</option>
+              </select>
+              {gameType === "bingo" ? (
+                <>
+                  <label className="text-sm font-medium text-ink" htmlFor="bingo-size">
+                    Bingo grid size
+                  </label>
+                  <input
+                    id="bingo-size"
+                    type="number"
+                    min={MIN_BINGO_SIZE}
+                    max={MAX_BINGO_SIZE}
+                    value={bingoSize}
+                    onChange={(e) => setBingoSize(e.target.value)}
+                    className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
+                  />
+                  <p className="text-xs text-ink/50">
+                    Each player gets a {bingoSize}×{bingoSize} card numbered 1–{Number(bingoSize) * Number(bingoSize)}.
+                  </p>
+                </>
+              ) : null}
               <label className="text-sm font-medium text-ink" htmlFor="duration">
                 Duration (minutes)
               </label>
