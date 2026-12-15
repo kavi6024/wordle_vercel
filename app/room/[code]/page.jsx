@@ -25,6 +25,10 @@ import {
 } from "@/lib/wordleLogic";
 import { sortPlayersByScore } from "@/lib/scoring";
 import { normalizeWord, MAX_LEVEL } from "@/lib/words";
+import {
+  CODENAMES_TEAM_CARD_COUNTS,
+  getCodenamesTeamScore,
+} from "@/lib/codenames";
 
 export default function RoomPlayerPage() {
   const { code } = useParams();
@@ -47,6 +51,13 @@ export default function RoomPlayerPage() {
   const level = stateRow?.current_level || 1;
   const wordLength = wordLengthForLevel(level);
   const targetWord = wordsByLevel[level] || "";
+  const codenamesTeamScores = useMemo(
+    () => ({
+      red: getCodenamesTeamScore(room?.codenames_board, "red"),
+      blue: getCodenamesTeamScore(room?.codenames_board, "blue"),
+    }),
+    [room?.codenames_board]
+  );
   const levelData = stateRow?.guesses_json?.levels?.[String(level)] || {
     guesses: [],
     solved: false,
@@ -310,22 +321,24 @@ export default function RoomPlayerPage() {
             <p className="text-xs text-ink/55">
               {stateRow?.is_spectator
                 ? `${displayName} · Spectating`
-                : `${displayName} · ${stateRow?.total_score || 0} pts · ${
-                    room.game_type === "bingo"
-                      ? `${stateRow?.completed_lines || 0} lines`
-                      : `${wordLength}-letter word`
-                  }`}
+                : room.game_type === "codenames"
+                  ? `${displayName} · ${stateRow?.codenames_team || "Unassigned"} team · ${stateRow?.codenames_role || "operative"}`
+                  : `${displayName} · ${stateRow?.total_score || 0} pts · ${
+                      room.game_type === "bingo"
+                        ? `${stateRow?.completed_lines || 0} lines`
+                        : `${wordLength}-letter word`
+                    }`}
             </p>
           </div>
-          {room.status === "active" && room.started_at && room.game_type !== "codenames" ? (
+          {room.status === "finished" ? (
+            <span className="text-sm font-semibold text-ink/50">Finished</span>
+          ) : room.game_type === "codenames" ? null : room.status === "active" && room.started_at ? (
             <RoomCountdown
               startedAt={room.started_at}
               durationSeconds={room.duration_seconds}
               onExpire={onTimerExpire}
             />
-          ) : (
-            <span className="text-sm font-semibold text-ink/50">Finished</span>
-          )}
+          ) : null}
         </div>
       </header>
 
@@ -338,7 +351,9 @@ export default function RoomPlayerPage() {
             </div>
           ) : null}
 
-          {!stateRow?.is_spectator && (stateRow?.is_finished || room.status === "finished") ? (
+          {!stateRow?.is_spectator &&
+          room.game_type !== "codenames" &&
+          (stateRow?.is_finished || room.status === "finished") ? (
             <div className="rounded-lg bg-white/90 px-4 py-3 text-center text-sm text-ink">
               <p className="font-semibold">{statusMsg || "Your run is over."}</p>
               <p className="mt-1 text-ink/55">Final score: {stateRow?.total_score || 0}</p>
@@ -381,27 +396,54 @@ export default function RoomPlayerPage() {
         </section>
 
         <aside className="w-full lg:max-w-xs">
-          <h2 className="font-display text-lg text-ink">Standings</h2>
-          <ol className="mt-3 flex flex-col gap-2">
-            {standings.map((p, i) => (
-              <li
-                key={p.id}
-                className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${
-                  p.display_name === displayName ? "bg-accent/15" : "bg-white/70"
-                }`}
-              >
-                <span>
-                  <span className="mr-2 text-ink/40">{i + 1}.</span>
-                  {p.display_name}
-                  {p.is_spectator ? " · spectating" : ""}
-                  {p.is_finished ? " · done" : ""}
-                </span>
-                <span className="font-mono font-semibold">
-                  {p.is_spectator ? "Spectating" : `${p.total_score} · L${p.current_level}`}
-                </span>
-              </li>
-            ))}
-          </ol>
+          {room.game_type === "codenames" ? (
+            <>
+              <h2 className="font-display text-lg text-ink">Team score</h2>
+              <p className="mt-1 text-xs text-ink/50">One point per revealed team card.</p>
+              <div className="mt-3 flex flex-col gap-2">
+                {["red", "blue"].map((team) => (
+                  <div
+                    key={team}
+                    className={`flex items-center justify-between rounded-lg px-3 py-3 ${
+                      team === "red" ? "bg-red-100 text-red-800" : "bg-blue-100 text-blue-800"
+                    }`}
+                  >
+                    <span className="font-semibold capitalize">
+                      {team} team
+                      {room.status === "finished" && room.codenames_winner === team ? " · winner" : ""}
+                    </span>
+                    <span className="font-mono text-lg font-bold">
+                      {codenamesTeamScores[team]} / {CODENAMES_TEAM_CARD_COUNTS[team]}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <h2 className="font-display text-lg text-ink">Standings</h2>
+              <ol className="mt-3 flex flex-col gap-2">
+                {standings.map((p, i) => (
+                  <li
+                    key={p.id}
+                    className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${
+                      p.display_name === displayName ? "bg-accent/15" : "bg-white/70"
+                    }`}
+                  >
+                    <span>
+                      <span className="mr-2 text-ink/40">{i + 1}.</span>
+                      {p.display_name}
+                      {p.is_spectator ? " · spectating" : ""}
+                      {p.is_finished ? " · done" : ""}
+                    </span>
+                    <span className="font-mono font-semibold">
+                      {p.is_spectator ? "Spectating" : `${p.total_score} · L${p.current_level}`}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
         </aside>
       </div>
     </main>

@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { supabase, subscribeToTable } from "@/lib/supabase";
+import {
+  CODENAMES_TEAM_CARD_COUNTS,
+  getCodenamesTeamScore,
+} from "@/lib/codenames";
 
 export default function CodenamesAdminDashboard({ room, roomCode, canControl, profile }) {
   const [players, setPlayers] = useState([]);
@@ -109,6 +113,10 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
   const blue = players.filter((player) => player.codenames_team === "blue" && !player.is_spectator);
   const unassigned = players.filter((player) => !player.codenames_team && !player.is_spectator);
   const adminJoined = players.some((player) => player.player_identifier === profile?.id);
+  const teamScores = {
+    red: getCodenamesTeamScore(room.codenames_board, "red"),
+    blue: getCodenamesTeamScore(room.codenames_board, "blue"),
+  };
 
   function PlayerRow({ player }) {
     return (
@@ -156,7 +164,9 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
     <section className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="font-display text-2xl text-ink">Codenames lobby</h2>
+          <h2 className="font-display text-2xl text-ink">
+            {room.status === "lobby" ? "Codenames lobby" : "Codenames control room"}
+          </h2>
           <p className="text-sm text-ink/55">
             Room <span className="font-mono font-semibold text-ink">{roomCode}</span> ·
             {" "}Red starts with 9 cards; Blue has 8.
@@ -188,6 +198,27 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
       </div>
 
       {message ? <p className="text-sm text-ink/65" role="status">{message}</p> : null}
+
+      {room.status !== "lobby" ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {["red", "blue"].map((team) => (
+            <div
+              key={team}
+              className={`flex items-center justify-between rounded-lg px-4 py-3 ${
+                team === "red" ? "bg-red-100 text-red-800" : "bg-blue-100 text-blue-800"
+              }`}
+            >
+              <span className="font-semibold capitalize">
+                {team} team
+                {room.status === "finished" && room.codenames_winner === team ? " · winner" : ""}
+              </span>
+              <span className="font-mono text-lg font-bold">
+                {teamScores[team]} / {CODENAMES_TEAM_CARD_COUNTS[team]}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       <div className="grid gap-4 md:grid-cols-3">
         <TeamPanel title="Red team" teamClass="border-red-500/40 bg-red-50/70" players={red} />

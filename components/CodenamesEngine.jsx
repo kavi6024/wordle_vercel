@@ -140,9 +140,12 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
       </div>
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ink/10 bg-white/80 p-3">
-        <div className="flex gap-4 text-sm font-semibold">
-          <span className="text-red-700">Red {redRemaining}</span>
-          <span className="text-blue-700">Blue {blueRemaining}</span>
+        <div>
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-ink/45">Cards left</p>
+          <div className="flex gap-4 text-sm font-semibold">
+            <span className="text-red-700">Red {redRemaining}</span>
+            <span className="text-blue-700">Blue {blueRemaining}</span>
+          </div>
         </div>
         {!isFinished ? (
           <div className="text-right text-sm text-ink/65">
