@@ -110,6 +110,7 @@ create table if not exists public.player_game_states (
   current_level integer not null default 1,
   total_score integer not null default 0,
   is_finished boolean not null default false,
+  is_spectator boolean not null default false,
   bingo_card integer[],
   completed_lines integer not null default 0,
   guesses_json jsonb not null default '{"levels":{}}'::jsonb,
@@ -123,6 +124,7 @@ alter table public.player_game_states add column if not exists display_name text
 alter table public.player_game_states add column if not exists current_level integer not null default 1;
 alter table public.player_game_states add column if not exists total_score integer not null default 0;
 alter table public.player_game_states add column if not exists is_finished boolean not null default false;
+alter table public.player_game_states add column if not exists is_spectator boolean not null default false;
 alter table public.player_game_states add column if not exists bingo_card integer[];
 alter table public.player_game_states add column if not exists completed_lines integer not null default 0;
 alter table public.player_game_states add column if not exists guesses_json jsonb not null default '{"levels":{}}'::jsonb;
@@ -130,6 +132,28 @@ alter table public.player_game_states add column if not exists updated_at timest
 create unique index if not exists player_game_states_room_player_unique_idx
   on public.player_game_states (room_id, player_identifier);
 create index if not exists player_game_states_room_id_idx on public.player_game_states (room_id);
+
+create or replace function public.set_player_game_state_spectator()
+returns trigger
+language plpgsql
+as $$
+declare
+  room_status text;
+begin
+  select status into room_status
+  from public.rooms
+  where id = new.room_id
+  for update;
+
+  new.is_spectator := room_status = 'active';
+  return new;
+end;
+$$;
+
+drop trigger if exists player_game_states_set_spectator on public.player_game_states;
+create trigger player_game_states_set_spectator
+  before insert on public.player_game_states
+  for each row execute function public.set_player_game_state_spectator();
 
 create or replace function public.touch_player_game_state()
 returns trigger language plpgsql as $$
@@ -312,7 +336,8 @@ begin
   select * into current_room from public.rooms where id = p_room_id;
 
   for player_state in
-    select id, bingo_card from public.player_game_states where room_id = p_room_id
+    select id, bingo_card from public.player_game_states
+    where room_id = p_room_id and not is_spectator
   loop
     select count(*) into line_count from (
       select rows.row_index
@@ -367,7 +392,7 @@ begin
 
   if exists (
     select 1 from public.player_game_states
-    where room_id = p_room_id and completed_lines >= 5
+    where room_id = p_room_id and not is_spectator and completed_lines >= 5
   ) then
     update public.rooms set status = 'finished' where id = p_room_id;
   end if;

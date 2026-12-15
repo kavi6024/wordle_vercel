@@ -3,6 +3,8 @@
 A beginner-friendly Wordle clone for ~100 teammates with a **live** leaderboard.
 Updates use Supabase Realtime WebSockets — **no polling**.
 
+Players who join after a room starts are spectators: they can follow live standings but won't receive a game board or take turns.
+
 ## What's in this repo
 
 | Path | Purpose |
@@ -55,6 +57,10 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000).
 
 > Need Node **20+** (Next.js 16 requirement). Check with `node -v`.
+
+### Password recovery
+
+Use **Forgot password?** on the sign-in form to request a reset link. Add your deployed app's `/update-password` URL to Supabase **Authentication → URL Configuration → Redirect URLs**. The recovery link returns to a form where you can choose and confirm a new password.
 
 ### 4. Paste API keys into Vercel, then deploy
 

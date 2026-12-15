@@ -24,9 +24,22 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) router.replace("/");
+    const hasRecoveryCallback =
+      new URLSearchParams(window.location.search).has("code") ||
+      new URLSearchParams(window.location.hash.slice(1)).get("type") === "recovery";
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        router.replace("/update-password");
+      } else if (event === "SIGNED_IN" && session && !hasRecoveryCallback) {
+        router.replace("/");
+      }
     });
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session && !hasRecoveryCallback) router.replace("/");
+    });
+
+    return () => sub.subscription.unsubscribe();
   }, [router]);
 
   async function continueAsGuest(e) {
@@ -85,6 +98,24 @@ export default function LoginPage() {
       }
     } catch (err) {
       setMessage(err.message || "Auth failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendPasswordRecovery(e) {
+    e.preventDefault();
+    setBusy(true);
+    setMessage("");
+
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/update-password`,
+      });
+      if (error) throw error;
+      setMessage("If an account exists for that email, a password reset link has been sent.");
+    } catch (err) {
+      setMessage(err.message || "Could not send the password reset email.");
     } finally {
       setBusy(false);
     }
@@ -158,6 +189,37 @@ export default function LoginPage() {
               Continue as guest
             </button>
           </form>
+        ) : mode === "reset" ? (
+          <form onSubmit={sendPasswordRecovery} className="mt-6 flex flex-col gap-3">
+            <label className="text-sm font-medium text-ink" htmlFor="recovery-email">
+              Email
+            </label>
+            <input
+              id="recovery-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-ink px-4 py-3 font-semibold text-white hover:bg-ink/90 disabled:opacity-60"
+            >
+              {busy ? "Sending…" : "Send password reset link"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("login");
+                setMessage("");
+              }}
+              className="text-sm underline text-ink/60"
+            >
+              Back to sign in
+            </button>
+          </form>
         ) : (
           <form onSubmit={handleAuth} className="mt-6 flex flex-col gap-3">
             <label className="text-sm font-medium text-ink" htmlFor="email">
@@ -200,6 +262,18 @@ export default function LoginPage() {
             >
               {busy ? "Please wait…" : mode === "signup" ? "Create account" : "Sign in"}
             </button>
+            {mode === "login" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("reset");
+                  setMessage("");
+                }}
+                className="text-sm underline text-ink/60"
+              >
+                Forgot password?
+              </button>
+            ) : null}
           </form>
         )}
 

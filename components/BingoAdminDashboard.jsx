@@ -37,7 +37,7 @@ export default function BingoAdminDashboard({ room, roomCode, canControl }) {
     async function load() {
       const { data, error } = await supabase
         .from("player_game_states")
-        .select("id, display_name, player_identifier, bingo_card, completed_lines, total_score, is_finished")
+        .select("id, display_name, player_identifier, bingo_card, completed_lines, total_score, is_finished, is_spectator")
         .eq("room_id", room.id);
       if (error) {
         setLiveStatus("error");
@@ -85,11 +85,16 @@ export default function BingoAdminDashboard({ room, roomCode, canControl }) {
   async function reshuffleAndRestart() {
     if (!canControl) return;
     setBusy(true);
-    const turnOrder = [...(room.turn_order || players.map((player) => player.player_identifier))].sort(
+    const participants = players.filter((player) => !player.is_spectator);
+    const participantIds = new Set(participants.map((player) => player.player_identifier));
+    const startingOrder = room.turn_order?.length
+      ? room.turn_order.filter((playerId) => participantIds.has(playerId))
+      : participants.map((player) => player.player_identifier);
+    const turnOrder = [...startingOrder].sort(
       () => Math.random() - 0.5
     );
     const results = await Promise.all(
-      players.map((player) =>
+      participants.map((player) =>
         supabase
           .from("player_game_states")
           .update({
@@ -123,7 +128,9 @@ export default function BingoAdminDashboard({ room, roomCode, canControl }) {
   }
 
   const currentPlayerId = room.turn_order?.[room.current_turn_index];
-  const activeCount = players.filter((player) => !player.is_finished).length;
+  const activeCount = players.filter((player) => !player.is_spectator && !player.is_finished).length;
+  const playerCount = players.filter((player) => !player.is_spectator).length;
+  const spectatorCount = players.length - playerCount;
 
   return (
     <section className="flex w-full flex-col gap-5">
@@ -131,7 +138,7 @@ export default function BingoAdminDashboard({ room, roomCode, canControl }) {
         <div>
           <h2 className="font-display text-2xl text-ink">Bingo control room</h2>
           <p className="text-sm text-ink/55">
-            Room <span className="font-mono font-semibold text-ink">{roomCode}</span> · {players.length} players · {activeCount} active
+            Room <span className="font-mono font-semibold text-ink">{roomCode}</span> · {playerCount} players · {activeCount} active · {spectatorCount} spectators
           </p>
         </div>
         <span className={`text-xs font-semibold uppercase tracking-wide ${liveStatus === "live" ? "text-tile-correct" : "text-ink/45"}`}>
@@ -157,6 +164,13 @@ export default function BingoAdminDashboard({ room, roomCode, canControl }) {
 
       <ol className="grid gap-4 md:grid-cols-2">
         {players.map((player) => {
+          if (player.is_spectator) {
+            return (
+              <li key={player.id} className="rounded-xl border border-ink/10 bg-white/80 p-4">
+                <p className="font-semibold text-ink">{player.display_name} · Spectating</p>
+              </li>
+            );
+          }
           const isCurrent = player.player_identifier === currentPlayerId;
           const lines = player.completed_lines ?? countCompletedLines(player.bingo_card, room.called_numbers, room.bingo_size);
           return (

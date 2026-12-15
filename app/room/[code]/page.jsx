@@ -55,6 +55,7 @@ export default function RoomPlayerPage() {
   const gameLocked =
     !room ||
     room.status !== "active" ||
+    stateRow?.is_spectator ||
     stateRow?.is_finished ||
     secondsRemaining(room?.started_at, room?.duration_seconds) <= 0;
 
@@ -138,7 +139,7 @@ export default function RoomPlayerPage() {
 
       const { data: allPlayers } = await supabase
         .from("player_game_states")
-        .select("id, display_name, current_level, total_score, is_finished")
+        .select("id, display_name, current_level, total_score, is_finished, is_spectator")
         .eq("room_id", roomRow.id);
       setStandings(sortPlayersByScore(allPlayers || []));
 
@@ -170,6 +171,7 @@ export default function RoomPlayerPage() {
               current_level: payload.new.current_level,
               total_score: payload.new.total_score,
               is_finished: payload.new.is_finished,
+              is_spectator: payload.new.is_spectator,
             };
             if (i >= 0) next[i] = slim;
             else next.push(slim);
@@ -223,7 +225,7 @@ export default function RoomPlayerPage() {
   );
 
   const onTimerExpire = useCallback(() => {
-    if (stateRow && !stateRow.is_finished) {
+    if (stateRow && !stateRow.is_spectator && !stateRow.is_finished) {
       finishPlayer("Time is up!");
     }
   }, [finishPlayer, stateRow]);
@@ -291,8 +293,13 @@ export default function RoomPlayerPage() {
               {roomCode} · {room.game_type === "bingo" ? "Bingo" : `Level ${level}/${MAX_LEVEL}`}
             </h1>
             <p className="text-xs text-ink/55">
-              {displayName} · {stateRow?.total_score || 0} pts ·{" "}
-              {room.game_type === "bingo" ? `${stateRow?.completed_lines || 0} lines` : `${wordLength}-letter word`}
+              {stateRow?.is_spectator
+                ? `${displayName} · Spectating`
+                : `${displayName} · ${stateRow?.total_score || 0} pts · ${
+                    room.game_type === "bingo"
+                      ? `${stateRow?.completed_lines || 0} lines`
+                      : `${wordLength}-letter word`
+                  }`}
             </p>
           </div>
           {room.status === "active" && room.started_at ? (
@@ -309,21 +316,28 @@ export default function RoomPlayerPage() {
 
       <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-4 py-6 lg:flex-row">
         <section className="flex flex-1 flex-col items-center gap-5">
-          {stateRow?.is_finished || room.status === "finished" ? (
+          {stateRow?.is_spectator ? (
+            <div className="rounded-lg bg-white/90 px-5 py-4 text-center text-sm text-ink">
+              <p className="font-semibold">You joined after the game started.</p>
+              <p className="mt-1 text-ink/60">You are spectating and can watch the live standings.</p>
+            </div>
+          ) : null}
+
+          {!stateRow?.is_spectator && (stateRow?.is_finished || room.status === "finished") ? (
             <div className="rounded-lg bg-white/90 px-4 py-3 text-center text-sm text-ink">
               <p className="font-semibold">{statusMsg || "Your run is over."}</p>
               <p className="mt-1 text-ink/55">Final score: {stateRow?.total_score || 0}</p>
             </div>
           ) : null}
 
-          {room.game_type === "bingo" ? (
+          {!stateRow?.is_spectator && room.game_type === "bingo" ? (
             <BingoEngine
               room={room}
               stateRow={stateRow}
               playerId={playerId}
               onRoomChange={onBingoRoomChange}
             />
-          ) : (
+          ) : !stateRow?.is_spectator ? (
             <WordleEngine
               gameLocked={gameLocked}
               targetWord={targetWord}
@@ -341,7 +355,7 @@ export default function RoomPlayerPage() {
               shakeRow={shakeRow}
               setShakeRow={setShakeRow}
             />
-          )}
+          ) : null}
         </section>
 
         <aside className="w-full lg:max-w-xs">
@@ -357,10 +371,11 @@ export default function RoomPlayerPage() {
                 <span>
                   <span className="mr-2 text-ink/40">{i + 1}.</span>
                   {p.display_name}
+                  {p.is_spectator ? " · spectating" : ""}
                   {p.is_finished ? " · done" : ""}
                 </span>
                 <span className="font-mono font-semibold">
-                  {p.total_score} · L{p.current_level}
+                  {p.is_spectator ? "Spectating" : `${p.total_score} · L${p.current_level}`}
                 </span>
               </li>
             ))}

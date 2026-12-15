@@ -53,6 +53,14 @@ export default function HomePage() {
       return () => window.clearTimeout(mountTimer);
     }
 
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        router.replace("/update-password");
+        return;
+      }
+      setUser(session?.user ?? null);
+    });
+
     supabase.auth.getSession().then(async ({ data }) => {
       const sessionUser = data.session?.user ?? null;
       setUser(sessionUser);
@@ -66,15 +74,11 @@ export default function HomePage() {
         if (prof?.email) setJoinName((current) => current || prof.email.split("@")[0]);
       }
     });
-
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-    });
     return () => {
       window.clearTimeout(mountTimer);
       sub.subscription.unsubscribe();
     };
-  }, []);
+  }, [router]);
 
   const isAdmin = profile?.role === "admin";
 
@@ -188,9 +192,10 @@ export default function HomePage() {
           current_level: 1,
           total_score: 0,
           is_finished: false,
+          is_spectator: room.status === "active",
           guesses_json: { levels: {} },
         },
-        { onConflict: "room_id,player_identifier" }
+        { onConflict: "room_id,player_identifier", ignoreDuplicates: true }
       );
       if (upsertErr) {
         setJoinError(upsertErr.message || "Could not join the room.");

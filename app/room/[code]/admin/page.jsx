@@ -95,7 +95,8 @@ export default function RoomAdminPage() {
       const { data: players, error: playersError } = await supabase
         .from("player_game_states")
         .select("id, player_identifier")
-        .eq("room_id", room.id);
+        .eq("room_id", room.id)
+        .eq("is_spectator", false);
       if (playersError) {
         setBusy(false);
         setMessage(playersError.message);

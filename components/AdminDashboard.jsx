@@ -188,9 +188,11 @@ export default function AdminDashboard({ roomId, roomCode, canEditWords = false 
   }
 
   const summary = useMemo(() => {
-    const active = players.filter((p) => !p.is_finished).length;
-    const finished = players.filter((p) => p.is_finished).length;
-    return { active, finished, total: players.length };
+    const participants = players.filter((p) => !p.is_spectator);
+    const active = participants.filter((p) => !p.is_finished).length;
+    const finished = participants.filter((p) => p.is_finished).length;
+    const spectators = players.length - participants.length;
+    return { active, finished, total: participants.length, spectators };
   }, [players]);
 
   return (
@@ -200,7 +202,7 @@ export default function AdminDashboard({ roomId, roomCode, canEditWords = false 
           <h2 className="font-display text-2xl text-ink">Live telemetry</h2>
           <p className="text-sm text-ink/55">
             Room <span className="font-mono font-semibold text-ink">{roomCode}</span> ·{" "}
-            {summary.total} players · {summary.active} active · {summary.finished} finished
+            {summary.total} players · {summary.active} active · {summary.finished} finished · {summary.spectators} spectators
           </p>
         </div>
         <span
@@ -287,6 +289,11 @@ export default function AdminDashboard({ roomId, roomCode, canEditWords = false 
                 <div>
                   <p className="font-semibold text-ink">
                     {p.display_name}
+                    {p.is_spectator ? (
+                      <span className="ml-2 rounded bg-ink/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-ink/60">
+                        Spectating
+                      </span>
+                    ) : null}
                     {p.is_finished ? (
                       <span className="ml-2 rounded bg-ink/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-ink/60">
                         Finished

@@ -16,7 +16,8 @@ export default function BingoEngine({ room, stateRow, playerId, onRoomChange }) 
   const card = stateRow?.bingo_card || [];
   const calledNumbers = room?.called_numbers || EMPTY_CALLS;
   const called = new Set(calledNumbers);
-  const isTurn = room?.turn_order?.[room.current_turn_index] === playerId;
+  const isTurn =
+    !stateRow?.is_spectator && room?.turn_order?.[room.current_turn_index] === playerId;
   const secondsLeft = room?.turn_expires_at
     ? (new Date(room.turn_expires_at).getTime() - now) / 1000
     : 0;
