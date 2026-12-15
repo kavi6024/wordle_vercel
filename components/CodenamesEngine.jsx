@@ -19,8 +19,9 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
 
   const board = room?.codenames_board || [];
   const team = stateRow?.codenames_team;
-  const role = stateRow?.codenames_role || "operative";
-  const isActiveTeam = team === room?.codenames_turn_team;
+  const isSpectator = Boolean(stateRow?.is_spectator);
+  const role = isSpectator ? "operative" : stateRow?.codenames_role || "operative";
+  const isActiveTeam = !isSpectator && team === room?.codenames_turn_team;
   const canGiveClue =
     role === "spymaster" &&
     isActiveTeam &&
@@ -123,7 +124,7 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-accent">
-            Codenames · {team ? `${team} team · ${role}` : "Not assigned"}
+            Codenames · {isSpectator ? "Spectating · operative view" : team ? `${team} team · ${role}` : "Not assigned"}
           </p>
           <h2 className="mt-1 font-display text-2xl text-ink">
             {isFinished
@@ -193,8 +194,13 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
 
       {canPass ? (
         <div className="mb-3 flex justify-end">
-          <button type="button" disabled={busy} onClick={passTurn} className="rounded-lg border border-ink/20 bg-white px-4 py-2 text-sm font-semibold text-ink">
-            End guesses
+          <button
+            type="button"
+            disabled={busy}
+            onClick={passTurn}
+            className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent/90 disabled:opacity-60"
+          >
+            End guessing
           </button>
         </div>
       ) : null}

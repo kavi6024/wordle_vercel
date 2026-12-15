@@ -347,7 +347,11 @@ export default function RoomPlayerPage() {
           {stateRow?.is_spectator ? (
             <div className="rounded-lg bg-white/90 px-5 py-4 text-center text-sm text-ink">
               <p className="font-semibold">You joined after the game started.</p>
-              <p className="mt-1 text-ink/60">You are spectating and can watch the live standings.</p>
+              <p className="mt-1 text-ink/60">
+                {room.game_type === "codenames"
+                  ? "You are spectating the live board in the operatives' view."
+                  : "You are spectating and can watch the live standings."}
+              </p>
             </div>
           ) : null}
 
@@ -360,7 +364,7 @@ export default function RoomPlayerPage() {
             </div>
           ) : null}
 
-          {!stateRow?.is_spectator && room.game_type === "codenames" ? (
+          {room.game_type === "codenames" ? (
             <CodenamesEngine
               room={room}
               stateRow={stateRow}

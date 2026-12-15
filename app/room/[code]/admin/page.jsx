@@ -105,8 +105,9 @@ export default function RoomAdminPage() {
         for (const team of ["red", "blue"]) {
           const members = (players || []).filter((player) => player.codenames_team === team);
           if (!members.length) throw new Error(`Assign at least one player to the ${team} team.`);
-          if (!members.some((player) => player.codenames_role === "spymaster")) {
-            throw new Error(`Assign a spymaster to the ${team} team.`);
+          const spymasterCount = members.filter((player) => player.codenames_role === "spymaster").length;
+          if (spymasterCount !== 1) {
+            throw new Error(`The ${team} team must have exactly one spymaster (currently ${spymasterCount}).`);
           }
         }
 

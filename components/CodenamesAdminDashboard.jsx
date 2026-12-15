@@ -113,12 +113,20 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
   const blue = players.filter((player) => player.codenames_team === "blue" && !player.is_spectator);
   const unassigned = players.filter((player) => !player.codenames_team && !player.is_spectator);
   const adminJoined = players.some((player) => player.player_identifier === profile?.id);
+  const redHasSpymaster = red.some((player) => player.codenames_role === "spymaster");
   const teamScores = {
     red: getCodenamesTeamScore(room.codenames_board, "red"),
     blue: getCodenamesTeamScore(room.codenames_board, "blue"),
   };
 
   function PlayerRow({ player }) {
+    const anotherSpymaster = players.some(
+      (candidate) =>
+        candidate.id !== player.id &&
+        candidate.codenames_team === player.codenames_team &&
+        candidate.codenames_role === "spymaster"
+    );
+
     return (
       <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/10 bg-white/80 px-3 py-2">
         <div>
@@ -144,7 +152,7 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
             ))}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || (player.codenames_role !== "spymaster" && anotherSpymaster)}
               onClick={() =>
                 updatePlayer(player, {
                   codenames_role: player.codenames_role === "spymaster" ? "operative" : "spymaster",
@@ -185,7 +193,7 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
                 <button type="button" disabled={busy} onClick={() => joinAsAdmin("blue", "operative")} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">
                   Join as Blue
                 </button>
-                <button type="button" disabled={busy} onClick={() => joinAsAdmin("red", "spymaster")} className="rounded-lg border border-red-600 px-3 py-2 text-sm font-semibold text-red-700">
+                <button type="button" disabled={busy || redHasSpymaster} onClick={() => joinAsAdmin("red", "spymaster")} className="rounded-lg border border-red-600 px-3 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">
                   Join Red as Spymaster
                 </button>
               </>
@@ -200,24 +208,52 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
       {message ? <p className="text-sm text-ink/65" role="status">{message}</p> : null}
 
       {room.status !== "lobby" ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {["red", "blue"].map((team) => (
-            <div
-              key={team}
-              className={`flex items-center justify-between rounded-lg px-4 py-3 ${
-                team === "red" ? "bg-red-100 text-red-800" : "bg-blue-100 text-blue-800"
-              }`}
-            >
-              <span className="font-semibold capitalize">
-                {team} team
-                {room.status === "finished" && room.codenames_winner === team ? " · winner" : ""}
-              </span>
-              <span className="font-mono text-lg font-bold">
-                {teamScores[team]} / {CODENAMES_TEAM_CARD_COUNTS[team]}
-              </span>
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {["red", "blue"].map((team) => (
+              <div
+                key={team}
+                className={`flex items-center justify-between rounded-lg px-4 py-3 ${
+                  team === "red" ? "bg-red-100 text-red-800" : "bg-blue-100 text-blue-800"
+                }`}
+              >
+                <span className="font-semibold capitalize">
+                  {team} team
+                  {room.status === "finished" && room.codenames_winner === team ? " · winner" : ""}
+                </span>
+                <span className="font-mono text-lg font-bold">
+                  {teamScores[team]} / {CODENAMES_TEAM_CARD_COUNTS[team]}
+                </span>
+              </div>
+            ))}
+          </div>
+          <section aria-label="Codenames spectator board">
+            <h3 className="font-display text-xl text-ink">Operative view</h3>
+            <p className="mb-3 text-xs text-ink/50">
+              Unrevealed card identities are hidden, as they are for operatives.
+            </p>
+            <div className="grid grid-cols-5 gap-2 sm:gap-3">
+              {(room.codenames_board || []).map((card, index) => {
+                let colors = "border-ink/15 bg-[#dfd4ba] text-ink";
+                if (card.revealed) {
+                  if (card.type === "red") colors = "border-red-900/20 bg-red-600 text-white";
+                  else if (card.type === "blue") colors = "border-blue-900/20 bg-blue-600 text-white";
+                  else if (card.type === "assassin") colors = "border-black bg-black text-white";
+                  else colors = "border-stone-500/20 bg-stone-400 text-white";
+                }
+
+                return (
+                  <div
+                    key={`${card.word}-${index}`}
+                    className={`flex aspect-[1.28] min-h-14 items-center justify-center rounded-lg border px-1 text-center text-[clamp(0.55rem,1.8vw,0.95rem)] font-bold uppercase leading-tight shadow-sm ${colors}`}
+                  >
+                    {card.word}
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
+          </section>
+        </>
       ) : null}
 
       <div className="grid gap-4 md:grid-cols-3">
