@@ -9,9 +9,11 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminDashboard from "@/components/AdminDashboard";
 import BingoAdminDashboard from "@/components/BingoAdminDashboard";
+import CodenamesAdminDashboard from "@/components/CodenamesAdminDashboard";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
 import { shuffleBingoCard } from "@/lib/bingoScoring";
+import { createCodenamesBoard } from "@/lib/codenames";
 
 export default function RoomAdminPage() {
   const { code } = useParams();
@@ -91,6 +93,43 @@ export default function RoomAdminPage() {
     if (!room || !isRoomOwner) return;
     setBusy(true);
     setMessage("");
+    if (room.game_type === "codenames") {
+      try {
+        const response = await fetch("/codenames.txt");
+        if (!response.ok) throw new Error("Could not load the Codenames word list.");
+        const words = (await response.text()).split(/\r?\n/);
+        const board = createCodenamesBoard(words);
+        const { data, error } = await supabase
+          .from("rooms")
+          .update({
+            status: "active",
+            started_at: new Date().toISOString(),
+            codenames_board: board,
+            codenames_turn_team: "red",
+            codenames_phase: "clue",
+            codenames_clue: null,
+            codenames_guesses_remaining: 0,
+            codenames_winner: null,
+            turn_expires_at: room.timer_enabled
+              ? new Date(Date.now() + room.duration_seconds * 1000).toISOString()
+              : null,
+          })
+          .eq("id", room.id)
+          .eq("admin_id", profile.id)
+          .select("*")
+          .single();
+        setBusy(false);
+        if (error) setMessage(error.message);
+        else {
+          setRoom(data);
+          setMessage("Codenames started — red team goes first.");
+        }
+      } catch (err) {
+        setBusy(false);
+        setMessage(err.message || "Could not start Codenames.");
+      }
+      return;
+    }
     if (room.game_type === "bingo") {
       const { data: players, error: playersError } = await supabase
         .from("player_game_states")
@@ -217,8 +256,10 @@ export default function RoomAdminPage() {
               Room <span className="font-mono">{roomCode}</span>
             </h1>
             <p className="text-sm text-ink/55">
-              Status: <strong>{room.status}</strong> · Duration{" "}
-              {Math.round(room.duration_seconds / 60)} min
+              Status: <strong>{room.status}</strong>
+              {room.game_type === "codenames"
+                ? ` · ${room.timer_enabled ? `${Math.round(room.duration_seconds / 60)} min per turn` : "No turn timer"}`
+                : ` · Duration ${Math.round(room.duration_seconds / 60)} min`}
             </p>
           </div>
 
@@ -276,6 +317,13 @@ export default function RoomAdminPage() {
 
         {room.game_type === "bingo" ? (
           <BingoAdminDashboard room={room} roomCode={roomCode} canControl={isRoomOwner} />
+        ) : room.game_type === "codenames" ? (
+          <CodenamesAdminDashboard
+            room={room}
+            roomCode={roomCode}
+            canControl={isRoomOwner}
+            profile={profile}
+          />
         ) : (
           <AdminDashboard
             roomId={room.id}

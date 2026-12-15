@@ -3,6 +3,11 @@
 A beginner-friendly Wordle clone for ~100 teammates with a **live** leaderboard.
 Updates use Supabase Realtime WebSockets — **no polling**.
 
+The app also includes multiplayer Bingo and Codenames rooms. Codenames uses
+`codenames.txt` for the 25-word board, gives Red 9 cards and Blue 8 cards, and
+supports an optional timer for each turn. Admins can join and assign teams,
+spymasters, and operatives from the room admin page.
+
 Players who join after a room starts are spectators: they can follow live standings but won't receive a game board or take turns.
 
 ## What's in this repo

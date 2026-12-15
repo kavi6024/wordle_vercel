@@ -55,7 +55,7 @@ create table if not exists public.rooms (
   status text not null default 'lobby'
     check (status in ('lobby', 'active', 'finished')),
   game_type text not null default 'wordle'
-    check (game_type in ('wordle', 'bingo')),
+    check (game_type in ('wordle', 'bingo', 'codenames')),
   bingo_size integer not null default 5
     check (bingo_size between 3 and 10),
   duration_seconds integer not null default 300 check (duration_seconds > 0),
@@ -64,6 +64,13 @@ create table if not exists public.rooms (
   current_turn_index integer not null default 0,
   called_numbers integer[] not null default '{}',
   turn_expires_at timestamptz,
+  timer_enabled boolean not null default false,
+  codenames_board jsonb not null default '[]'::jsonb,
+  codenames_turn_team text not null default 'red',
+  codenames_phase text not null default 'clue',
+  codenames_clue text,
+  codenames_guesses_remaining integer not null default 0,
+  codenames_winner text,
   created_at timestamptz not null default now()
 );
 
@@ -78,9 +85,16 @@ alter table public.rooms add column if not exists turn_order uuid[] not null def
 alter table public.rooms add column if not exists current_turn_index integer not null default 0;
 alter table public.rooms add column if not exists called_numbers integer[] not null default '{}';
 alter table public.rooms add column if not exists turn_expires_at timestamptz;
+alter table public.rooms add column if not exists timer_enabled boolean not null default false;
+alter table public.rooms add column if not exists codenames_board jsonb not null default '[]'::jsonb;
+alter table public.rooms add column if not exists codenames_turn_team text not null default 'red';
+alter table public.rooms add column if not exists codenames_phase text not null default 'clue';
+alter table public.rooms add column if not exists codenames_clue text;
+alter table public.rooms add column if not exists codenames_guesses_remaining integer not null default 0;
+alter table public.rooms add column if not exists codenames_winner text;
 alter table public.rooms add column if not exists created_at timestamptz not null default now();
 alter table public.rooms drop constraint if exists rooms_game_type_check;
-alter table public.rooms add constraint rooms_game_type_check check (game_type in ('wordle', 'bingo'));
+alter table public.rooms add constraint rooms_game_type_check check (game_type in ('wordle', 'bingo', 'codenames'));
 alter table public.rooms drop constraint if exists rooms_bingo_size_check;
 alter table public.rooms add constraint rooms_bingo_size_check check (bingo_size between 3 and 10);
 create unique index if not exists rooms_code_unique_idx on public.rooms (code);
@@ -114,6 +128,8 @@ create table if not exists public.player_game_states (
   bingo_card integer[],
   completed_lines integer not null default 0,
   guesses_json jsonb not null default '{"levels":{}}'::jsonb,
+  codenames_team text,
+  codenames_role text not null default 'operative',
   updated_at timestamptz not null default now(),
   unique (room_id, player_identifier)
 );
@@ -128,6 +144,8 @@ alter table public.player_game_states add column if not exists is_spectator bool
 alter table public.player_game_states add column if not exists bingo_card integer[];
 alter table public.player_game_states add column if not exists completed_lines integer not null default 0;
 alter table public.player_game_states add column if not exists guesses_json jsonb not null default '{"levels":{}}'::jsonb;
+alter table public.player_game_states add column if not exists codenames_team text;
+alter table public.player_game_states add column if not exists codenames_role text not null default 'operative';
 alter table public.player_game_states add column if not exists updated_at timestamptz not null default now();
 create unique index if not exists player_game_states_room_player_unique_idx
   on public.player_game_states (room_id, player_identifier);
@@ -294,6 +312,223 @@ create policy pgs_update_own on public.player_game_states
     player_identifier = auth.uid()::text
     or exists (select 1 from public.rooms r where r.id = room_id and r.admin_id = auth.uid())
   );
+
+-- Codenames clue, guess, pass, and timer operations.
+create or replace function public.codenames_set_clue(
+  p_room_id uuid,
+  p_player_identifier text,
+  p_clue text,
+  p_number integer
+)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+  player_state public.player_game_states;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'codenames' or current_room.status <> 'active' then
+    raise exception 'Codenames room is not active';
+  end if;
+  if current_room.codenames_phase <> 'clue' then
+    raise exception 'A clue is already active';
+  end if;
+
+  select * into player_state
+  from public.player_game_states
+  where room_id = p_room_id and player_identifier = p_player_identifier
+  for update;
+  if player_state.id is null then
+    raise exception 'Player has not joined the room';
+  end if;
+  if player_state.codenames_team <> current_room.codenames_turn_team
+    or player_state.codenames_role <> 'spymaster' then
+    raise exception 'Only the active team spymaster can give a clue';
+  end if;
+
+  if coalesce(trim(p_clue), '') = '' then
+    raise exception 'Enter a clue';
+  end if;
+  if p_number < 1 or p_number > 9 then
+    raise exception 'Clue number must be between 1 and 9';
+  end if;
+
+  update public.rooms
+  set codenames_clue = upper(trim(p_clue)),
+      codenames_phase = 'guess',
+      codenames_guesses_remaining = p_number + 1,
+      turn_expires_at = case
+        when timer_enabled then now() + (duration_seconds * interval '1 second')
+        else null
+      end
+  where id = p_room_id;
+
+  select * into current_room from public.rooms where id = p_room_id;
+  return current_room;
+end;
+$$;
+
+create or replace function public.codenames_guess(
+  p_room_id uuid,
+  p_player_identifier text,
+  p_card_index integer
+)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+  player_state public.player_game_states;
+  card_type text;
+  red_count integer;
+  blue_count integer;
+  next_team text;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'codenames' or current_room.status <> 'active' then
+    raise exception 'Codenames room is not active';
+  end if;
+  if current_room.codenames_phase <> 'guess' then
+    raise exception 'Wait for a clue';
+  end if;
+  if p_card_index < 0 or p_card_index >= jsonb_array_length(current_room.codenames_board) then
+    raise exception 'Invalid card';
+  end if;
+
+  select * into player_state
+  from public.player_game_states
+  where room_id = p_room_id and player_identifier = p_player_identifier
+  for update;
+  if player_state.id is null then
+    raise exception 'Player has not joined the room';
+  end if;
+  if player_state.codenames_team <> current_room.codenames_turn_team
+    or player_state.codenames_role <> 'operative' then
+    raise exception 'Only active team operatives can make guesses';
+  end if;
+
+  card_type := coalesce(current_room.codenames_board->p_card_index->>'type', '');
+  if coalesce(current_room.codenames_board->p_card_index->>'revealed', 'false') = 'true' then
+    raise exception 'That card has already been revealed';
+  end if;
+
+  update public.rooms
+  set codenames_board = jsonb_set(
+        codenames_board,
+        array[p_card_index::text, 'revealed'],
+        'true'::jsonb
+      )
+  where id = p_room_id;
+
+  select * into current_room from public.rooms where id = p_room_id;
+
+  if card_type = 'assassin' then
+    next_team := case when current_room.codenames_turn_team = 'red' then 'blue' else 'red' end;
+    update public.rooms
+    set status = 'finished',
+        codenames_phase = 'finished',
+        codenames_winner = next_team,
+        codenames_guesses_remaining = 0,
+        turn_expires_at = null
+    where id = p_room_id;
+  else
+    select count(*) into red_count
+    from jsonb_array_elements(current_room.codenames_board) card
+    where card->>'type' = 'red' and card->>'revealed' = 'true';
+    select count(*) into blue_count
+    from jsonb_array_elements(current_room.codenames_board) card
+    where card->>'type' = 'blue' and card->>'revealed' = 'true';
+
+    if red_count >= 9 then
+      update public.rooms
+      set status = 'finished', codenames_phase = 'finished',
+          codenames_winner = 'red', codenames_guesses_remaining = 0,
+          turn_expires_at = null
+      where id = p_room_id;
+    elsif blue_count >= 8 then
+      update public.rooms
+      set status = 'finished', codenames_phase = 'finished',
+          codenames_winner = 'blue', codenames_guesses_remaining = 0,
+          turn_expires_at = null
+      where id = p_room_id;
+    elsif card_type <> current_room.codenames_turn_team
+      or current_room.codenames_guesses_remaining <= 1 then
+      next_team := case when current_room.codenames_turn_team = 'red' then 'blue' else 'red' end;
+      update public.rooms
+      set codenames_turn_team = next_team,
+          codenames_phase = 'clue',
+          codenames_clue = null,
+          codenames_guesses_remaining = 0,
+          turn_expires_at = case
+            when timer_enabled then now() + (duration_seconds * interval '1 second')
+            else null
+          end
+      where id = p_room_id;
+    else
+      update public.rooms
+      set codenames_guesses_remaining = codenames_guesses_remaining - 1
+      where id = p_room_id;
+    end if;
+  end if;
+
+  select * into current_room from public.rooms where id = p_room_id;
+  return current_room;
+end;
+$$;
+
+create or replace function public.codenames_pass_turn(p_room_id uuid)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+  next_team text;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'codenames' or current_room.status <> 'active' then
+    return current_room;
+  end if;
+  next_team := case when current_room.codenames_turn_team = 'red' then 'blue' else 'red' end;
+  update public.rooms
+  set codenames_turn_team = next_team,
+      codenames_phase = 'clue',
+      codenames_clue = null,
+      codenames_guesses_remaining = 0,
+      turn_expires_at = case
+        when timer_enabled then now() + (duration_seconds * interval '1 second')
+        else null
+      end
+  where id = p_room_id;
+  select * into current_room from public.rooms where id = p_room_id;
+  return current_room;
+end;
+$$;
+
+create or replace function public.codenames_advance_turn(p_room_id uuid)
+returns public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+begin
+  select * into current_room from public.rooms where id = p_room_id for update;
+  if current_room.game_type <> 'codenames' or current_room.status <> 'active'
+    or not current_room.timer_enabled or current_room.turn_expires_at is null
+    or current_room.turn_expires_at > now() then
+    return current_room;
+  end if;
+  return public.codenames_pass_turn(p_room_id);
+end;
+$$;
 
 -- Bingo turn operations are atomic so concurrent clients cannot claim one turn twice.
 create or replace function public.bingo_call_number(

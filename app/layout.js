@@ -19,9 +19,9 @@ const sans = DM_Sans({
 });
 
 export const metadata = {
-  title: "Team Wordle — Live Leaderboard",
+  title: "Team Games — Live Rooms",
   description:
-    "A Wordle-style team challenge with a live Supabase leaderboard. Built for Vercel.",
+    "Live multiplayer rooms for Wordle, Bingo, and Codenames.",
 };
 
 export default function RootLayout({ children }) {

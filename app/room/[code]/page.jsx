@@ -14,6 +14,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import WordleEngine from "@/components/WordleEngine";
 import BingoEngine from "@/components/BingoEngine";
+import CodenamesEngine from "@/components/CodenamesEngine";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
 import { getGuestSession } from "@/lib/session";
@@ -139,7 +140,7 @@ export default function RoomPlayerPage() {
 
       const { data: allPlayers } = await supabase
         .from("player_game_states")
-        .select("id, display_name, current_level, total_score, is_finished, is_spectator")
+        .select("id, display_name, current_level, total_score, is_finished, is_spectator, codenames_team, codenames_role")
         .eq("room_id", roomRow.id);
       setStandings(sortPlayersByScore(allPlayers || []));
 
@@ -234,6 +235,10 @@ export default function RoomPlayerPage() {
     if (nextRoom) setRoom(nextRoom);
   }, []);
 
+  const onCodenamesRoomChange = useCallback((nextRoom) => {
+    if (nextRoom) setRoom(nextRoom);
+  }, []);
+
   if (!isSupabaseConfigured) {
     return (
       <main className="p-8">
@@ -271,7 +276,11 @@ export default function RoomPlayerPage() {
           <h1 className="mt-2 font-display text-4xl text-ink">{roomCode}</h1>
           <p className="mt-3 text-ink/65">
             Hi <strong>{displayName}</strong> — waiting for the admin to start the game.
-            Timer will be {Math.round(room.duration_seconds / 60)} minutes.
+            {room.game_type === "codenames"
+              ? room.timer_enabled
+                ? ` The timer is ${Math.round(room.duration_seconds / 60)} minutes per turn.`
+                : " This game will have no turn timer."
+              : ` Timer will be ${Math.round(room.duration_seconds / 60)} minutes.`}
           </p>
           <p className="mt-6 text-sm text-ink/45">● Listening for live start via Realtime…</p>
           <Link href="/" className="mt-8 inline-block text-sm underline text-ink/60">
@@ -290,7 +299,13 @@ export default function RoomPlayerPage() {
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
             <h1 className="font-display text-xl text-ink">
-              {roomCode} · {room.game_type === "bingo" ? "Bingo" : `Level ${level}/${MAX_LEVEL}`}
+              {roomCode} · {
+                room.game_type === "bingo"
+                  ? "Bingo"
+                  : room.game_type === "codenames"
+                    ? "Codenames"
+                    : `Level ${level}/${MAX_LEVEL}`
+              }
             </h1>
             <p className="text-xs text-ink/55">
               {stateRow?.is_spectator
@@ -302,7 +317,7 @@ export default function RoomPlayerPage() {
                   }`}
             </p>
           </div>
-          {room.status === "active" && room.started_at ? (
+          {room.status === "active" && room.started_at && room.game_type !== "codenames" ? (
             <RoomCountdown
               startedAt={room.started_at}
               durationSeconds={room.duration_seconds}
@@ -330,7 +345,14 @@ export default function RoomPlayerPage() {
             </div>
           ) : null}
 
-          {!stateRow?.is_spectator && room.game_type === "bingo" ? (
+          {!stateRow?.is_spectator && room.game_type === "codenames" ? (
+            <CodenamesEngine
+              room={room}
+              stateRow={stateRow}
+              playerId={playerId}
+              onRoomChange={onCodenamesRoomChange}
+            />
+          ) : !stateRow?.is_spectator && room.game_type === "bingo" ? (
             <BingoEngine
               room={room}
               stateRow={stateRow}

@@ -1,0 +1,194 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { supabase, subscribeToTable } from "@/lib/supabase";
+
+export default function CodenamesAdminDashboard({ room, roomCode, canControl, profile }) {
+  const [players, setPlayers] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    if (!room?.id) return;
+    let channel;
+
+    async function load() {
+      const { data, error } = await supabase
+        .from("player_game_states")
+        .select("id, display_name, player_identifier, codenames_team, codenames_role, is_spectator")
+        .eq("room_id", room.id);
+      if (!error) setPlayers(data || []);
+
+      channel = subscribeToTable({
+        channelName: `codenames-admin-pgs-${room.id}`,
+        table: "player_game_states",
+        filter: `room_id=eq.${room.id}`,
+        onChange: (payload) => {
+          setPlayers((current) => {
+            if (payload.eventType === "DELETE") {
+              return current.filter((player) => player.id !== payload.old.id);
+            }
+            const next = [...current];
+            const index = next.findIndex((player) => player.id === payload.new.id);
+            if (index >= 0) next[index] = payload.new;
+            else next.push(payload.new);
+            return next;
+          });
+        },
+      });
+    }
+
+    load();
+    return () => {
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [room?.id]);
+
+  async function joinAsAdmin(team = "red", role = "operative") {
+    if (!canControl || room.status !== "lobby") return;
+    setBusy(true);
+    setMessage("");
+    const { error } = await supabase.from("player_game_states").upsert(
+      {
+        room_id: room.id,
+        player_identifier: profile.id,
+        display_name: profile.email?.split("@")[0] || "Admin",
+        codenames_team: team,
+        codenames_role: role,
+        is_spectator: false,
+        current_level: 1,
+        total_score: 0,
+        is_finished: false,
+        guesses_json: { levels: {} },
+      },
+      { onConflict: "room_id,player_identifier" }
+    );
+    setBusy(false);
+    setMessage(error ? error.message : `Admin joined ${team} team as ${role}.`);
+  }
+
+  async function updatePlayer(player, patch) {
+    if (!canControl) return;
+    setBusy(true);
+    setMessage("");
+    const { error } = await supabase
+      .from("player_game_states")
+      .update(patch)
+      .eq("id", player.id);
+    setBusy(false);
+    setMessage(error ? error.message : "Player updated.");
+  }
+
+  async function resetAssignments() {
+    if (!canControl || room.status !== "lobby") return;
+    setBusy(true);
+    const { error } = await supabase
+      .from("player_game_states")
+      .update({ codenames_team: null, codenames_role: "operative" })
+      .eq("room_id", room.id);
+    setBusy(false);
+    setMessage(error ? error.message : "Team assignments cleared.");
+  }
+
+  const red = players.filter((player) => player.codenames_team === "red" && !player.is_spectator);
+  const blue = players.filter((player) => player.codenames_team === "blue" && !player.is_spectator);
+  const unassigned = players.filter((player) => !player.codenames_team && !player.is_spectator);
+  const adminJoined = players.some((player) => player.player_identifier === profile?.id);
+
+  function PlayerRow({ player }) {
+    return (
+      <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/10 bg-white/80 px-3 py-2">
+        <div>
+          <p className="font-semibold text-ink">{player.display_name}</p>
+          <p className="text-xs capitalize text-ink/50">{player.codenames_role || "operative"}</p>
+        </div>
+        {room.status === "lobby" ? (
+          <div className="flex flex-wrap gap-1">
+            {["red", "blue"].map((team) => (
+              <button
+                key={team}
+                type="button"
+                disabled={busy}
+                onClick={() => updatePlayer(player, { codenames_team: team })}
+                className={`rounded px-2 py-1 text-xs font-bold ${
+                  team === "red"
+                    ? "bg-red-100 text-red-700"
+                    : "bg-blue-100 text-blue-700"
+                }`}
+              >
+                {team}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                updatePlayer(player, {
+                  codenames_role: player.codenames_role === "spymaster" ? "operative" : "spymaster",
+                })
+              }
+              className="rounded border border-ink/15 px-2 py-1 text-xs font-semibold text-ink"
+            >
+              {player.codenames_role === "spymaster" ? "Operative" : "Spymaster"}
+            </button>
+          </div>
+        ) : null}
+      </li>
+    );
+  }
+
+  return (
+    <section className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl text-ink">Codenames lobby</h2>
+          <p className="text-sm text-ink/55">
+            Room <span className="font-mono font-semibold text-ink">{roomCode}</span> ·
+            {" "}Red starts with 9 cards; Blue has 8.
+          </p>
+        </div>
+        {room.status === "lobby" ? (
+          <div className="flex flex-wrap gap-2">
+            {!adminJoined ? (
+              <>
+                <button type="button" disabled={busy} onClick={() => joinAsAdmin("red", "operative")} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white">
+                  Join as Red
+                </button>
+                <button type="button" disabled={busy} onClick={() => joinAsAdmin("blue", "operative")} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">
+                  Join as Blue
+                </button>
+                <button type="button" disabled={busy} onClick={() => joinAsAdmin("red", "spymaster")} className="rounded-lg border border-red-600 px-3 py-2 text-sm font-semibold text-red-700">
+                  Join Red as Spymaster
+                </button>
+              </>
+            ) : null}
+            <button type="button" disabled={busy} onClick={resetAssignments} className="rounded-lg border border-ink/20 bg-white px-3 py-2 text-sm font-semibold text-ink">
+              Clear assignments
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {message ? <p className="text-sm text-ink/65" role="status">{message}</p> : null}
+
+      <div className="grid gap-4 md:grid-cols-3">
+        <TeamPanel title="Red team" teamClass="border-red-500/40 bg-red-50/70" players={red} />
+        <TeamPanel title="Blue team" teamClass="border-blue-500/40 bg-blue-50/70" players={blue} />
+        <TeamPanel title="Unassigned" teamClass="border-ink/10 bg-white/70" players={unassigned} />
+      </div>
+    </section>
+  );
+
+  function TeamPanel({ title, teamClass, players }) {
+    return (
+      <section className={`rounded-xl border p-4 ${teamClass}`}>
+        <h3 className="font-display text-lg text-ink">{title}</h3>
+        <p className="mb-3 text-xs text-ink/50">{players.length} players</p>
+        <ul className="flex flex-col gap-2">
+          {players.map((player) => <PlayerRow key={player.id} player={player} />)}
+          {!players.length ? <li className="text-sm text-ink/40">No players assigned</li> : null}
+        </ul>
+      </section>
+    );
+  }
+}

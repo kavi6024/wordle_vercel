@@ -37,6 +37,8 @@ export default function HomePage() {
   const [durationMin, setDurationMin] = useState(5);
   const [gameType, setGameType] = useState("wordle");
   const [bingoSize, setBingoSize] = useState(DEFAULT_BINGO_SIZE);
+  const [codenamesTimerEnabled, setCodenamesTimerEnabled] = useState(true);
+  const [codenamesTimerMin, setCodenamesTimerMin] = useState(2);
   const [message, setMessage] = useState("");
   const [joinError, setJoinError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -104,7 +106,10 @@ export default function HomePage() {
             status: "lobby",
             game_type: gameType,
             bingo_size: gameType === "bingo" ? normalizeBingoSize(bingoSize) : DEFAULT_BINGO_SIZE,
-            duration_seconds: Math.max(60, Number(durationMin) * 60),
+            duration_seconds: gameType === "codenames"
+              ? (codenamesTimerEnabled ? Math.max(60, Number(codenamesTimerMin) * 60) : 300)
+              : Math.max(60, Number(durationMin) * 60),
+            timer_enabled: gameType === "codenames" ? codenamesTimerEnabled : false,
           })
           .select("*")
           .single();
@@ -194,6 +199,8 @@ export default function HomePage() {
           is_finished: false,
           is_spectator: room.status === "active",
           guesses_json: { levels: {} },
+          codenames_team: room.game_type === "codenames" ? null : undefined,
+          codenames_role: room.game_type === "codenames" ? "operative" : "operative",
         },
         { onConflict: "room_id,player_identifier", ignoreDuplicates: true }
       );
@@ -235,7 +242,7 @@ export default function HomePage() {
       <div className="pointer-events-none absolute inset-0 bg-hero" aria-hidden />
       <header className="relative z-10 border-b border-ink/10 bg-cream/80 backdrop-blur">
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-3">
-          <h1 className="font-display text-2xl text-ink">Team Wordle Arena</h1>
+          <h1 className="font-display text-2xl text-ink">Team Games Arena</h1>
           <div className="flex items-center gap-3 text-sm">
             {user ? (
               <>
@@ -304,7 +311,7 @@ export default function HomePage() {
         <section className="rounded-2xl border border-ink/10 bg-white/80 p-6 shadow-sm">
           <h2 className="font-display text-xl text-ink">Create a room</h2>
           <p className="mt-1 text-sm text-ink/55">
-            Host a classic Wordle race or a turn-based customizable Bingo room.
+            Host Wordle, Bingo, or a two-team Codenames room.
           </p>
           {isAdmin ? (
             <form onSubmit={createRoom} className="mt-5 flex flex-col gap-3">
@@ -319,7 +326,56 @@ export default function HomePage() {
               >
                 <option value="wordle">Wordle</option>
                 <option value="bingo">Custom Bingo</option>
+                <option value="codenames">Codenames</option>
               </select>
+              {gameType === "codenames" ? (
+                <>
+                  <label className="text-sm font-medium text-ink">Turn timer</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCodenamesTimerEnabled(false)}
+                      className={`rounded-lg border px-3 py-2 text-sm font-semibold ${
+                        !codenamesTimerEnabled
+                          ? "border-accent bg-accent/10 text-accent"
+                          : "border-ink/15 bg-white text-ink"
+                      }`}
+                    >
+                      No timer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCodenamesTimerEnabled(true)}
+                      className={`rounded-lg border px-3 py-2 text-sm font-semibold ${
+                        codenamesTimerEnabled
+                          ? "border-accent bg-accent/10 text-accent"
+                          : "border-ink/15 bg-white text-ink"
+                      }`}
+                    >
+                      Timer
+                    </button>
+                  </div>
+                  {codenamesTimerEnabled ? (
+                    <>
+                      <label className="text-sm font-medium text-ink" htmlFor="codenames-timer">
+                        Minutes per turn
+                      </label>
+                      <input
+                        id="codenames-timer"
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={codenamesTimerMin}
+                        onChange={(e) => setCodenamesTimerMin(e.target.value)}
+                        className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
+                      />
+                    </>
+                  ) : null}
+                  <p className="text-xs text-ink/50">
+                    The timer applies to each turn, not the full game.
+                  </p>
+                </>
+              ) : null}
               {gameType === "bingo" ? (
                 <>
                   <label className="text-sm font-medium text-ink" htmlFor="bingo-size">
@@ -339,18 +395,22 @@ export default function HomePage() {
                   </p>
                 </>
               ) : null}
-              <label className="text-sm font-medium text-ink" htmlFor="duration">
-                Duration (minutes)
-              </label>
-              <input
-                id="duration"
-                type="number"
-                min={1}
-                max={60}
-                value={durationMin}
-                onChange={(e) => setDurationMin(e.target.value)}
-                className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
-              />
+              {gameType !== "codenames" ? (
+                <>
+                  <label className="text-sm font-medium text-ink" htmlFor="duration">
+                    Duration (minutes)
+                  </label>
+                  <input
+                    id="duration"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={durationMin}
+                    onChange={(e) => setDurationMin(e.target.value)}
+                    className="rounded-lg border border-ink/15 bg-white px-4 py-3 text-ink outline-none ring-accent focus:ring-2"
+                  />
+                </>
+              ) : null}
               <button
                 type="submit"
                 disabled={busy}
