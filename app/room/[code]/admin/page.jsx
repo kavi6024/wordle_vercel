@@ -95,6 +95,21 @@ export default function RoomAdminPage() {
     setMessage("");
     if (room.game_type === "codenames") {
       try {
+        const { data: players, error: playersError } = await supabase
+          .from("player_game_states")
+          .select("codenames_team, codenames_role, is_spectator")
+          .eq("room_id", room.id)
+          .eq("is_spectator", false);
+        if (playersError) throw playersError;
+
+        for (const team of ["red", "blue"]) {
+          const members = (players || []).filter((player) => player.codenames_team === team);
+          if (!members.length) throw new Error(`Assign at least one player to the ${team} team.`);
+          if (!members.some((player) => player.codenames_role === "spymaster")) {
+            throw new Error(`Assign a spymaster to the ${team} team.`);
+          }
+        }
+
         const response = await fetch("/codenames.txt");
         if (!response.ok) throw new Error("Could not load the Codenames word list.");
         const words = (await response.text()).split(/\r?\n/);
@@ -264,7 +279,7 @@ export default function RoomAdminPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {room.status === "active" && room.started_at ? (
+            {room.status === "active" && room.started_at && room.game_type !== "codenames" ? (
               <RoomCountdown
                 startedAt={room.started_at}
                 durationSeconds={room.duration_seconds}

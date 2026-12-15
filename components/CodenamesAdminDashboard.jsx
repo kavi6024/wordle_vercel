@@ -90,6 +90,21 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
     setMessage(error ? error.message : "Team assignments cleared.");
   }
 
+  async function shuffleTeams() {
+    if (!canControl || room.status !== "lobby") return;
+    setBusy(true);
+    setMessage("");
+    const { data, error } = await supabase.rpc("codenames_shuffle_teams", {
+      p_room_id: room.id,
+    });
+    setBusy(false);
+    setMessage(
+      error
+        ? error.message
+        : `${data} players assigned to balanced teams, with a random spymaster on each team.`
+    );
+  }
+
   const red = players.filter((player) => player.codenames_team === "red" && !player.is_spectator);
   const blue = players.filter((player) => player.codenames_team === "blue" && !player.is_spectator);
   const unassigned = players.filter((player) => !player.codenames_team && !player.is_spectator);
@@ -149,6 +164,9 @@ export default function CodenamesAdminDashboard({ room, roomCode, canControl, pr
         </div>
         {room.status === "lobby" ? (
           <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={shuffleTeams} className="rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-60">
+              Shuffle teams & spymasters
+            </button>
             {!adminJoined ? (
               <>
                 <button type="button" disabled={busy} onClick={() => joinAsAdmin("red", "operative")} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white">

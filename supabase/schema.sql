@@ -314,6 +314,76 @@ create policy pgs_update_own on public.player_game_states
   );
 
 -- Codenames clue, guess, pass, and timer operations.
+create or replace function public.codenames_shuffle_teams(p_room_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_room public.rooms;
+  participant_count integer;
+begin
+  select * into current_room
+  from public.rooms
+  where id = p_room_id
+  for update;
+  if not found
+    or current_room.game_type <> 'codenames'
+    or current_room.status <> 'lobby'
+    or auth.uid() is null
+    or current_room.admin_id is distinct from auth.uid() then
+    raise exception 'Only the room admin can shuffle teams in a Codenames lobby';
+  end if;
+
+  select count(*) into participant_count
+  from public.player_game_states
+  where room_id = p_room_id and not is_spectator;
+  if participant_count < 2 then
+    raise exception 'At least two players are needed to shuffle teams';
+  end if;
+
+  with randomized_players as (
+    select
+      id,
+      row_number() over (order by random()) as player_number,
+      count(*) over () as total_players
+    from public.player_game_states
+    where room_id = p_room_id and not is_spectator
+  ),
+  assigned_teams as (
+    select
+      id,
+      case
+        when player_number <= ceil(total_players::numeric / 2) then 'red'
+        else 'blue'
+      end as team
+    from randomized_players
+  ),
+  assigned_roles as (
+    select
+      id,
+      team,
+      row_number() over (partition by team order by random()) as team_rank
+    from assigned_teams
+  )
+  update public.player_game_states as player
+  set codenames_team = assigned_roles.team,
+      codenames_role = case
+        when assigned_roles.team_rank = 1 then 'spymaster'
+        else 'operative'
+      end
+  from assigned_roles
+  where player.id = assigned_roles.id;
+
+  update public.player_game_states
+  set codenames_team = null, codenames_role = 'operative'
+  where room_id = p_room_id and is_spectator;
+
+  return participant_count;
+end;
+$$;
+
 create or replace function public.codenames_set_clue(
   p_room_id uuid,
   p_player_identifier text,
