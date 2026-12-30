@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { COUP_ACTIONS, COUP_ROLES, actionName, getCoupAccessToken } from "@/lib/coup";
 import { supabase } from "@/lib/supabase";
 
-function InfluenceCard({ role, index, selected = false, onClick, disabled = false, small = false }) {
+function InfluenceCard({ role, selected = false, onClick, disabled = false, small = false }) {
   const details = COUP_ROLES[role];
   if (!details) return null;
 
@@ -60,13 +60,11 @@ function PlayerToken({ player, active, self }) {
 
 export default function CoupEngine({ room, playerId, playerState, view, onViewChange }) {
   const [pendingAction, setPendingAction] = useState("");
-  const [exchangeSelection, setExchangeSelection] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const state = view?.state || room?.coup_state;
   const hand = view?.hand || [];
-  const exchangeCards = view?.exchange || [];
   const players = state?.players || [];
   const me = players.find((player) => player.id === playerId);
   const activePlayer = players[state?.turn_index] || null;
@@ -104,7 +102,6 @@ export default function CoupEngine({ room, playerId, playerState, view, onViewCh
       });
       if (commandError) throw commandError;
       setPendingAction("");
-      setExchangeSelection([]);
       await refresh();
     } catch (commandError) {
       setError(commandError.message || "The move could not be completed.");
@@ -150,24 +147,6 @@ export default function CoupEngine({ room, playerId, playerState, view, onViewCh
       p_room_id: room.id,
       p_player_identifier: playerId,
       p_card: role,
-    });
-  }
-
-  function toggleExchange(index) {
-    setExchangeSelection((selected) =>
-      selected.includes(index)
-        ? selected.filter((item) => item !== index)
-        : selected.length < 2
-          ? [...selected, index]
-          : selected
-    );
-  }
-
-  function confirmExchange() {
-    runCommand("coup_exchange", {
-      p_room_id: room.id,
-      p_player_identifier: playerId,
-      p_cards: exchangeSelection.map((index) => [...hand, ...exchangeCards][index]),
     });
   }
 
@@ -255,29 +234,6 @@ export default function CoupEngine({ room, playerId, playerState, view, onViewCh
               <div className="mt-4 rounded-xl bg-white/70 p-4 text-sm leading-6 text-ink/65">
                 You joined after the deal. Follow the court record and watch the surviving players battle for the throne.
               </div>
-            ) : state.phase === "exchange" && action?.actor === playerId ? (
-              <>
-                <p className="mt-3 text-sm leading-5 text-ink/65">Choose two cards to keep. The rest return to the deck.</p>
-                <div className="mt-4 grid grid-cols-2 gap-3">
-                  {[...hand, ...exchangeCards].map((role, index) => (
-                    <InfluenceCard
-                      key={`${role}-${index}`}
-                      role={role}
-                      index={index}
-                      selected={exchangeSelection.includes(index)}
-                      onClick={() => toggleExchange(index)}
-                    />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  disabled={busy || exchangeSelection.length !== 2}
-                  onClick={confirmExchange}
-                  className="mt-4 w-full rounded-xl bg-amber-900 px-4 py-3 text-sm font-bold text-white transition hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  Keep two cards
-                </button>
-              </>
             ) : state.phase === "lose_influence" && state.pending_loss === playerId ? (
               <>
                 <p className="mt-3 text-sm leading-5 text-ink/65">Choose one influence to reveal. Your revealed card is gone for good.</p>
@@ -390,7 +346,6 @@ export default function CoupEngine({ room, playerId, playerState, view, onViewCh
 
             {!isSpectator &&
             hand.length &&
-            !(state.phase === "exchange" && action?.actor === playerId) &&
             !(state.phase === "lose_influence" && state.pending_loss === playerId) ? (
               <div className="mt-5 border-t border-ink/10 pt-4">
                 <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.18em] text-ink/45">

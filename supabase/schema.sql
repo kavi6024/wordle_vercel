@@ -935,7 +935,9 @@ declare
   actor_coins integer;
   target_coins integer;
   stolen integer;
-  drawn text[];
+  player_hand text[];
+  shuffled_pool text[];
+  hand_count integer;
   target_index integer;
   target_name text;
 begin
@@ -994,24 +996,33 @@ begin
       into target_index, target_name
     from jsonb_array_elements(result->'players') with ordinality player(value, ordinality)
     where value->>'id' = target;
+    if coalesce((result->'players'->target_index->>'out')::boolean, false) then
+      result := public.coup_log(result, target_name || ' is already eliminated; the action causes no further influence loss.');
+      return public.coup_advance_turn(result);
+    end if;
     result := jsonb_set(result, '{phase}', '"lose_influence"'::jsonb);
     result := jsonb_set(result, '{pending_loss}', to_jsonb(target));
     result := jsonb_set(result, '{after_loss}', '"advance"'::jsonb);
     return public.coup_log(result, target_name || ' must lose an influence.');
   elsif action_type = 'exchange' then
     select * into private_state from public.coup_private_state where room_id = p_room_id for update;
-    if cardinality(private_state.deck) < 2 then
-      raise exception 'The influence deck does not have enough cards to exchange';
+    player_hand := array(select jsonb_array_elements_text(private_state.hands->actor));
+    hand_count := cardinality(player_hand);
+    if hand_count not in (1, 2) then
+      raise exception 'The player does not have a valid hand to exchange';
     end if;
-    drawn := private_state.deck[1:2];
+    select array_agg(card order by random()) into shuffled_pool
+    from unnest(private_state.deck || player_hand) as cards(card);
     update public.coup_private_state
-    set deck = private_state.deck[3:cardinality(private_state.deck)],
-        exchange_cards = drawn
+    set deck = shuffled_pool[hand_count + 1:cardinality(shuffled_pool)],
+        hands = jsonb_set(hands, array[actor], to_jsonb(shuffled_pool[1:hand_count])),
+        exchange_cards = '{}'
     where room_id = p_room_id;
-    result := jsonb_set(result, '{phase}', '"exchange"'::jsonb);
-    result := public.coup_log(result, (select value->>'name' from jsonb_array_elements(result->'players') where value->>'id' = actor)
-      || ' exchanges influence.');
-    return result;
+    result := public.coup_log(result,
+      (select value->>'name' from jsonb_array_elements(result->'players') where value->>'id' = actor)
+      || ' randomly redraws ' || hand_count || ' influence'
+      || case when hand_count = 1 then '' else 's' end || '.');
+    return public.coup_advance_turn(result);
   end if;
 
   return public.coup_advance_turn(result);
@@ -1147,7 +1158,6 @@ declare
   player_row public.player_game_states;
   result jsonb;
   own_hand jsonb := '[]'::jsonb;
-  exchange jsonb := '[]'::jsonb;
 begin
   perform public.coup_authorize_player(p_room_id, p_player_identifier, p_access_token);
   select * into room_row from public.rooms where id = p_room_id and game_type = 'coup';
@@ -1158,12 +1168,8 @@ begin
   if not player_row.is_spectator then
     select * into private_state from public.coup_private_state where room_id = p_room_id;
     own_hand := coalesce(private_state.hands->p_player_identifier, '[]'::jsonb);
-    if room_row.coup_state->>'phase' = 'exchange'
-      and room_row.coup_state->'action'->>'actor' = p_player_identifier then
-      exchange := to_jsonb(private_state.exchange_cards);
-    end if;
   end if;
-  result := jsonb_build_object('state', room_row.coup_state, 'hand', own_hand, 'exchange', exchange);
+  result := jsonb_build_object('state', room_row.coup_state, 'hand', own_hand);
   return result;
 end;
 $$;
@@ -1444,73 +1450,56 @@ $$;
 revoke all on function public.coup_lose_influence(uuid, text, text, text) from public;
 grant execute on function public.coup_lose_influence(uuid, text, text, text) to anon, authenticated;
 
-create or replace function public.coup_exchange(
-  p_room_id uuid,
-  p_player_identifier text,
-  p_cards text[],
-  p_access_token text default null
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public
-as $$
+drop function if exists public.coup_exchange(uuid, text, text[], text);
+
+do $$
 declare
-  room_row public.rooms;
+  game_row record;
   private_state public.coup_private_state;
-  result jsonb;
-  candidates text[];
-  chosen text[] := '{}';
-  discarded text[] := '{}';
-  used boolean[];
-  card_index integer;
-  candidate_index integer;
-  replacement text;
+  actor text;
+  actor_name text;
+  current_hand text[];
+  shuffled_pool text[];
+  hand_count integer;
+  next_state jsonb;
 begin
-  perform public.coup_authorize_player(p_room_id, p_player_identifier, p_access_token);
-  if p_cards is null or cardinality(p_cards) <> 2 then raise exception 'Choose exactly two influence cards'; end if;
-  select * into room_row from public.rooms where id = p_room_id for update;
-  result := room_row.coup_state;
-  if result->>'phase' <> 'exchange'
-    or result->'action'->>'actor' is distinct from p_player_identifier then
-    raise exception 'It is not your turn to exchange influence';
-  end if;
-  select * into private_state from public.coup_private_state where room_id = p_room_id for update;
-  candidates := array(select jsonb_array_elements_text(private_state.hands->p_player_identifier))
-    || private_state.exchange_cards;
-  used := array_fill(false, array[cardinality(candidates)]);
-
-  foreach replacement in array p_cards loop
-    candidate_index := null;
-    for card_index in 1..cardinality(candidates) loop
-      if candidates[card_index] = replacement and not used[card_index] then
-        candidate_index := card_index;
-        exit;
-      end if;
-    end loop;
-    if candidate_index is null then raise exception 'Choose from the cards shown to you'; end if;
-    used[candidate_index] := true;
-    chosen := array_append(chosen, replacement);
+  for game_row in
+    select id, coup_state
+    from public.rooms
+    where game_type = 'coup' and coup_state->>'phase' = 'exchange'
+    for update
+  loop
+    actor := game_row.coup_state->'action'->>'actor';
+    select * into private_state
+    from public.coup_private_state
+    where room_id = game_row.id
+    for update;
+    current_hand := array(select jsonb_array_elements_text(private_state.hands->actor));
+    hand_count := cardinality(current_hand);
+    if hand_count not in (1, 2) then
+      raise exception 'Cannot migrate Coup exchange with an invalid hand';
+    end if;
+    select array_agg(card order by random()) into shuffled_pool
+    from unnest(current_hand || private_state.exchange_cards) as cards(card);
+    update public.coup_private_state
+    set deck = deck || shuffled_pool[hand_count + 1:cardinality(shuffled_pool)],
+        hands = jsonb_set(hands, array[actor], to_jsonb(shuffled_pool[1:hand_count])),
+        exchange_cards = '{}'
+    where room_id = game_row.id;
+    select value->>'name' into actor_name
+    from jsonb_array_elements(game_row.coup_state->'players')
+    where value->>'id' = actor;
+    next_state := public.coup_log(game_row.coup_state,
+      actor_name || ' randomly redraws ' || hand_count || ' influence'
+      || case when hand_count = 1 then '' else 's' end || '.');
+    next_state := public.coup_advance_turn(next_state);
+    update public.rooms
+    set coup_state = next_state,
+        status = case when next_state->>'phase' = 'finished' then 'finished' else 'active' end
+    where id = game_row.id;
   end loop;
-
-  for card_index in 1..cardinality(candidates) loop
-    if not used[card_index] then discarded := array_append(discarded, candidates[card_index]); end if;
-  end loop;
-  select array_agg(card order by random()) into private_state.deck
-  from unnest(private_state.deck || discarded) card;
-  update public.coup_private_state
-  set deck = private_state.deck,
-      hands = jsonb_set(hands, array[p_player_identifier], to_jsonb(chosen)),
-      exchange_cards = '{}'
-  where room_id = p_room_id;
-  result := public.coup_log(result, (select value->>'name' from jsonb_array_elements(result->'players') where value->>'id' = p_player_identifier)
-    || ' completes an exchange.');
-  result := public.coup_advance_turn(result);
-  return public.coup_commit(p_room_id, result);
 end;
 $$;
-revoke all on function public.coup_exchange(uuid, text, text[], text) from public;
-grant execute on function public.coup_exchange(uuid, text, text[], text) to anon, authenticated;
 
 -- Bingo turn operations are atomic so concurrent clients cannot claim one turn twice.
 create or replace function public.bingo_call_number(

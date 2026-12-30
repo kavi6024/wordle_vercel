@@ -10,6 +10,9 @@ two private influence cards; server-side database functions keep hands and the
 undealt deck hidden while public moves sync through Supabase Realtime. The
 influence deck has three copies each of the Duke, Assassin, Captain, Ambassador,
 and Contessa. At 10 coins, a coup is mandatory.
+An Ambassador exchange returns your current influences to the deck, shuffles,
+and randomly deals you the same number of cards; you do not choose which cards
+to keep.
 
 Codenames uses
 `codenames.txt` for the 25-word board, gives Red 9 cards and Blue 8 cards, and
