@@ -723,6 +723,33 @@ alter table public.coup_player_tokens enable row level security;
 revoke all on public.coup_player_tokens from anon, authenticated, public;
 grant all on public.coup_player_tokens to service_role;
 
+create or replace function public.coup_token_hash(p_token text)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  extension_schema text;
+  result text;
+begin
+  select namespace.nspname into extension_schema
+  from pg_extension extension
+  join pg_namespace namespace on namespace.oid = extension.extnamespace
+  where extension.extname = 'pgcrypto';
+  if extension_schema is null then
+    raise exception 'The pgcrypto extension is required for Coup guest seats';
+  end if;
+
+  execute format(
+    'select encode(%I.digest($1, $2), ''hex'')',
+    extension_schema
+  ) into result using p_token, 'sha256';
+  return result;
+end;
+$$;
+revoke all on function public.coup_token_hash(text) from public, anon, authenticated;
+
 create or replace function public.coup_join_room(
   p_room_id uuid,
   p_player_identifier text,
@@ -768,11 +795,11 @@ begin
 
   if auth.uid() is null then
     insert into public.coup_player_tokens(room_id, player_identifier, token_hash)
-    values (p_room_id, p_player_identifier, encode(digest(p_access_token, 'sha256'), 'hex'))
+    values (p_room_id, p_player_identifier, public.coup_token_hash(p_access_token))
     on conflict (room_id, player_identifier) do nothing;
     select token_hash into saved_token from public.coup_player_tokens
     where room_id = p_room_id and player_identifier = p_player_identifier;
-    if saved_token is distinct from encode(digest(p_access_token, 'sha256'), 'hex') then
+    if saved_token is distinct from public.coup_token_hash(p_access_token) then
       raise exception 'This guest seat is already linked to another browser';
     end if;
   end if;
@@ -800,7 +827,7 @@ begin
     select 1 from public.coup_player_tokens
     where room_id = p_room_id
       and player_identifier = p_player_identifier
-      and token_hash = encode(digest(p_access_token, 'sha256'), 'hex')
+      and token_hash = public.coup_token_hash(p_access_token)
   ) then
     raise exception 'This guest seat key is invalid';
   end if;
