@@ -8,6 +8,12 @@ The app also includes multiplayer Bingo and Codenames rooms. Codenames uses
 supports an optional timer for each turn. Admins can join and assign teams,
 spymasters, and operatives from the room admin page.
 
+In Codenames, spymasters give a one-word clue that is not a board word and a
+number from 1–9.
+Operatives may guess up to that number plus one; a wrong-color or neutral card
+ends the turn, and the assassin immediately awards the opposing team the win.
+Operatives may end guessing early, but only after making at least one guess.
+
 Players who join after a room starts are spectators: they can follow live standings but won't receive a game board or take turns.
 
 ## What's in this repo

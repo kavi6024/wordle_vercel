@@ -33,10 +33,8 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
     room?.status === "active" &&
     room?.codenames_phase === "guess";
   const canPass =
-    role === "operative" &&
-    isActiveTeam &&
-    room?.status === "active" &&
-    room?.codenames_phase === "guess";
+    canGuess &&
+    room.codenames_guesses_remaining < room.codenames_clue_number + 1;
 
   const secondsLeft = room?.turn_expires_at
     ? (new Date(room.turn_expires_at).getTime() - now) / 1000
@@ -109,6 +107,7 @@ export default function CodenamesEngine({ room, stateRow, playerId, onRoomChange
     setMessage("");
     const { data, error } = await supabase.rpc("codenames_pass_turn", {
       p_room_id: room.id,
+      p_player_identifier: playerId,
     });
     setBusy(false);
     if (error) setMessage(error.message || "Could not pass.");

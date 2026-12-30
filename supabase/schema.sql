@@ -69,6 +69,7 @@ create table if not exists public.rooms (
   codenames_turn_team text not null default 'red',
   codenames_phase text not null default 'clue',
   codenames_clue text,
+  codenames_clue_number integer not null default 0,
   codenames_guesses_remaining integer not null default 0,
   codenames_winner text,
   created_at timestamptz not null default now()
@@ -90,6 +91,7 @@ alter table public.rooms add column if not exists codenames_board jsonb not null
 alter table public.rooms add column if not exists codenames_turn_team text not null default 'red';
 alter table public.rooms add column if not exists codenames_phase text not null default 'clue';
 alter table public.rooms add column if not exists codenames_clue text;
+alter table public.rooms add column if not exists codenames_clue_number integer not null default 0;
 alter table public.rooms add column if not exists codenames_guesses_remaining integer not null default 0;
 alter table public.rooms add column if not exists codenames_winner text;
 alter table public.rooms add column if not exists created_at timestamptz not null default now();
@@ -313,6 +315,46 @@ create policy pgs_update_own on public.player_game_states
     or exists (select 1 from public.rooms r where r.id = room_id and r.admin_id = auth.uid())
   );
 
+create or replace function public.leave_room(
+  p_room_id uuid,
+  p_player_identifier text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  room_status text;
+begin
+  if auth.uid() is not null
+    and p_player_identifier is distinct from auth.uid()::text then
+    raise exception 'You can only leave as your own account';
+  end if;
+
+  select status into room_status
+  from public.rooms
+  where id = p_room_id
+  for update;
+  if not found then
+    raise exception 'Room not found';
+  end if;
+  if room_status <> 'lobby' then
+    raise exception 'You can only leave while the room is in the lobby';
+  end if;
+
+  delete from public.player_game_states
+  where room_id = p_room_id
+    and player_identifier = p_player_identifier;
+  if not found then
+    raise exception 'You are not in this room';
+  end if;
+end;
+$$;
+
+revoke all on function public.leave_room(uuid, text) from PUBLIC;
+grant execute on function public.leave_room(uuid, text) to anon, authenticated;
+
 -- Codenames clue, guess, pass, and timer operations.
 create or replace function public.codenames_shuffle_teams(p_room_id uuid)
 returns integer
@@ -406,6 +448,9 @@ begin
   if current_room.codenames_phase <> 'clue' then
     raise exception 'A clue is already active';
   end if;
+  if current_room.timer_enabled and current_room.turn_expires_at <= now() then
+    raise exception 'The turn timer has expired';
+  end if;
 
   select * into player_state
   from public.player_game_states
@@ -422,18 +467,25 @@ begin
   if coalesce(trim(p_clue), '') = '' then
     raise exception 'Enter a clue';
   end if;
+  if p_clue ~ '[[:space:]]' then
+    raise exception 'Clues must be one word';
+  end if;
+  if exists (
+    select 1
+    from jsonb_array_elements(current_room.codenames_board) card
+    where upper(card->>'word') = upper(trim(p_clue))
+  ) then
+    raise exception 'A clue cannot be a word on the board';
+  end if;
   if p_number < 1 or p_number > 9 then
     raise exception 'Clue number must be between 1 and 9';
   end if;
 
   update public.rooms
   set codenames_clue = upper(trim(p_clue)),
+      codenames_clue_number = p_number,
       codenames_phase = 'guess',
-      codenames_guesses_remaining = p_number + 1,
-      turn_expires_at = case
-        when timer_enabled then now() + (duration_seconds * interval '1 second')
-        else null
-      end
+      codenames_guesses_remaining = p_number + 1
   where id = p_room_id;
 
   select * into current_room from public.rooms where id = p_room_id;
@@ -462,6 +514,9 @@ begin
   select * into current_room from public.rooms where id = p_room_id for update;
   if current_room.game_type <> 'codenames' or current_room.status <> 'active' then
     raise exception 'Codenames room is not active';
+  end if;
+  if current_room.timer_enabled and current_room.turn_expires_at <= now() then
+    raise exception 'The turn timer has expired';
   end if;
   if current_room.codenames_phase <> 'guess' then
     raise exception 'Wait for a clue';
@@ -503,6 +558,7 @@ begin
     set status = 'finished',
         codenames_phase = 'finished',
         codenames_winner = next_team,
+        codenames_clue_number = 0,
         codenames_guesses_remaining = 0,
         turn_expires_at = null
     where id = p_room_id;
@@ -518,12 +574,14 @@ begin
       update public.rooms
       set status = 'finished', codenames_phase = 'finished',
           codenames_winner = 'red', codenames_guesses_remaining = 0,
+          codenames_clue_number = 0,
           turn_expires_at = null
       where id = p_room_id;
     elsif blue_count >= 8 then
       update public.rooms
       set status = 'finished', codenames_phase = 'finished',
           codenames_winner = 'blue', codenames_guesses_remaining = 0,
+          codenames_clue_number = 0,
           turn_expires_at = null
       where id = p_room_id;
     elsif card_type <> current_room.codenames_turn_team
@@ -533,6 +591,7 @@ begin
       set codenames_turn_team = next_team,
           codenames_phase = 'clue',
           codenames_clue = null,
+          codenames_clue_number = 0,
           codenames_guesses_remaining = 0,
           turn_expires_at = case
             when timer_enabled then now() + (duration_seconds * interval '1 second')
@@ -551,7 +610,12 @@ begin
 end;
 $$;
 
-create or replace function public.codenames_pass_turn(p_room_id uuid)
+drop function if exists public.codenames_pass_turn(uuid);
+
+create or replace function public.codenames_pass_turn(
+  p_room_id uuid,
+  p_player_identifier text
+)
 returns public.rooms
 language plpgsql
 security definer
@@ -559,17 +623,39 @@ set search_path = public
 as $$
 declare
   current_room public.rooms;
+  player_state public.player_game_states;
   next_team text;
 begin
   select * into current_room from public.rooms where id = p_room_id for update;
   if current_room.game_type <> 'codenames' or current_room.status <> 'active' then
-    return current_room;
+    raise exception 'Codenames room is not active';
   end if;
+  if current_room.timer_enabled and current_room.turn_expires_at <= now() then
+    raise exception 'The turn timer has expired';
+  end if;
+  if current_room.codenames_phase <> 'guess'
+    or current_room.codenames_clue_number < 1
+    or current_room.codenames_guesses_remaining >= current_room.codenames_clue_number + 1 then
+    raise exception 'Make at least one guess before ending the turn';
+  end if;
+
+  select * into player_state
+  from public.player_game_states
+  where room_id = p_room_id and player_identifier = p_player_identifier
+  for update;
+  if player_state.id is null
+    or player_state.is_spectator
+    or player_state.codenames_team <> current_room.codenames_turn_team
+    or player_state.codenames_role <> 'operative' then
+    raise exception 'Only active team operatives can end guessing';
+  end if;
+
   next_team := case when current_room.codenames_turn_team = 'red' then 'blue' else 'red' end;
   update public.rooms
   set codenames_turn_team = next_team,
       codenames_phase = 'clue',
       codenames_clue = null,
+      codenames_clue_number = 0,
       codenames_guesses_remaining = 0,
       turn_expires_at = case
         when timer_enabled then now() + (duration_seconds * interval '1 second')
@@ -596,9 +682,23 @@ begin
     or current_room.turn_expires_at > now() then
     return current_room;
   end if;
-  return public.codenames_pass_turn(p_room_id);
+  update public.rooms
+  set codenames_turn_team = case
+        when codenames_turn_team = 'red' then 'blue'
+        else 'red'
+      end,
+      codenames_phase = 'clue',
+      codenames_clue = null,
+      codenames_clue_number = 0,
+      codenames_guesses_remaining = 0,
+      turn_expires_at = now() + (duration_seconds * interval '1 second')
+  where id = p_room_id;
+  select * into current_room from public.rooms where id = p_room_id;
+  return current_room;
 end;
 $$;
+
+grant execute on function public.codenames_pass_turn(uuid, text) to anon, authenticated;
 
 -- Bingo turn operations are atomic so concurrent clients cannot claim one turn twice.
 create or replace function public.bingo_call_number(

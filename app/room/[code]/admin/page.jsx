@@ -124,6 +124,7 @@ export default function RoomAdminPage() {
             codenames_turn_team: "red",
             codenames_phase: "clue",
             codenames_clue: null,
+            codenames_clue_number: 0,
             codenames_guesses_remaining: 0,
             codenames_winner: null,
             turn_expires_at: room.timer_enabled

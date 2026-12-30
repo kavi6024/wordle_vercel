@@ -47,6 +47,8 @@ export default function RoomPlayerPage() {
   const [shakeRow, setShakeRow] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [leaving, setLeaving] = useState(false);
+  const [leaveError, setLeaveError] = useState("");
 
   const level = stateRow?.current_level || 1;
   const wordLength = wordLengthForLevel(level);
@@ -250,6 +252,24 @@ export default function RoomPlayerPage() {
     if (nextRoom) setRoom(nextRoom);
   }, []);
 
+  async function leaveLobby() {
+    if (!room?.id || !playerId || leaving) return;
+    setLeaving(true);
+    setLeaveError("");
+
+    try {
+      const { error: leaveErrorResponse } = await supabase.rpc("leave_room", {
+        p_room_id: room.id,
+        p_player_identifier: playerId,
+      });
+      if (leaveErrorResponse) throw leaveErrorResponse;
+      router.replace("/");
+    } catch (leaveErrorResponse) {
+      setLeaveError(leaveErrorResponse.message || "Could not leave the room.");
+      setLeaving(false);
+    }
+  }
+
   if (!isSupabaseConfigured) {
     return (
       <main className="p-8">
@@ -294,9 +314,17 @@ export default function RoomPlayerPage() {
               : ` Timer will be ${Math.round(room.duration_seconds / 60)} minutes.`}
           </p>
           <p className="mt-6 text-sm text-ink/45">● Listening for live start via Realtime…</p>
-          <Link href="/" className="mt-8 inline-block text-sm underline text-ink/60">
-            Leave lobby
-          </Link>
+          {leaveError ? (
+            <p className="mt-4 text-sm font-medium text-red-700" role="alert">{leaveError}</p>
+          ) : null}
+          <button
+            type="button"
+            disabled={leaving}
+            onClick={leaveLobby}
+            className="mt-8 rounded-lg border border-ink/20 bg-white/80 px-4 py-2 text-sm font-semibold text-ink hover:border-accent hover:text-accent disabled:opacity-60"
+          >
+            {leaving ? "Leaving…" : "Leave Lobby"}
+          </button>
         </div>
       </main>
     );
