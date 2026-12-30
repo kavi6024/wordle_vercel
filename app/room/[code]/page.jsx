@@ -15,6 +15,7 @@ import Link from "next/link";
 import WordleEngine from "@/components/WordleEngine";
 import BingoEngine from "@/components/BingoEngine";
 import CodenamesEngine from "@/components/CodenamesEngine";
+import CoupEngine from "@/components/CoupEngine";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
 import { getGuestSession } from "@/lib/session";
@@ -29,6 +30,7 @@ import {
   CODENAMES_TEAM_CARD_COUNTS,
   getCodenamesTeamScore,
 } from "@/lib/codenames";
+import { getCoupAccessToken } from "@/lib/coup";
 
 export default function RoomPlayerPage() {
   const { code } = useParams();
@@ -39,6 +41,7 @@ export default function RoomPlayerPage() {
   const [wordsByLevel, setWordsByLevel] = useState({});
   const [stateRow, setStateRow] = useState(null);
   const [standings, setStandings] = useState([]);
+  const [coupView, setCoupView] = useState(null);
   const [playerId, setPlayerId] = useState(null);
   const [displayName, setDisplayName] = useState("");
 
@@ -151,6 +154,20 @@ export default function RoomPlayerPage() {
       setStateRow(myState);
       if (myState.display_name) setDisplayName(myState.display_name);
 
+      if (roomRow.game_type === "coup" && roomRow.status !== "lobby") {
+        const { data: privateView, error: coupError } = await supabase.rpc("coup_get_state", {
+          p_room_id: roomRow.id,
+          p_player_identifier: playerId,
+          p_access_token: getCoupAccessToken(roomRow.id, playerId),
+        });
+        if (coupError) {
+          setError(coupError.message);
+          setLoading(false);
+          return;
+        }
+        setCoupView(privateView);
+      }
+
       const { data: allPlayers } = await supabase
         .from("player_game_states")
         .select("id, display_name, current_level, total_score, is_finished, is_spectator, codenames_team, codenames_role")
@@ -163,7 +180,22 @@ export default function RoomPlayerPage() {
         table: "rooms",
         filter: `id=eq.${roomRow.id}`,
         onChange: (payload) => {
-          if (payload.new) setRoom(payload.new);
+          if (payload.new) {
+            setRoom(payload.new);
+            if (roomRow.game_type === "coup" && payload.new.status !== "lobby") {
+              supabase.rpc("coup_get_state", {
+                p_room_id: roomRow.id,
+                p_player_identifier: playerId,
+                p_access_token: getCoupAccessToken(roomRow.id, playerId),
+              }).then(({ data, error: coupError }) => {
+                if (coupError) {
+                  setStatusMsg(coupError.message);
+                } else {
+                  setCoupView(data);
+                }
+              });
+            }
+          }
         },
       });
 
@@ -252,6 +284,15 @@ export default function RoomPlayerPage() {
     if (nextRoom) setRoom(nextRoom);
   }, []);
 
+  const onCoupViewChange = useCallback((nextView) => {
+    if (nextView) {
+      setCoupView(nextView);
+      if (nextView.state) {
+        setRoom((current) => current ? { ...current, coup_state: nextView.state } : current);
+      }
+    }
+  }, []);
+
   async function leaveLobby() {
     if (!room?.id || !playerId || leaving) return;
     setLeaving(true);
@@ -311,6 +352,8 @@ export default function RoomPlayerPage() {
               ? room.timer_enabled
                 ? ` The timer is ${Math.round(room.duration_seconds / 60)} minutes per turn.`
                 : " This game will have no turn timer."
+              : room.game_type === "coup"
+                ? " Coup needs 3–6 players; the admin will deal when the table is ready."
               : ` Timer will be ${Math.round(room.duration_seconds / 60)} minutes.`}
           </p>
           <p className="mt-6 text-sm text-ink/45">● Listening for live start via Realtime…</p>
@@ -343,6 +386,8 @@ export default function RoomPlayerPage() {
                   ? "Bingo"
                   : room.game_type === "codenames"
                     ? "Codenames"
+                    : room.game_type === "coup"
+                      ? "Coup"
                     : `Level ${level}/${MAX_LEVEL}`
               }
             </h1>
@@ -351,6 +396,8 @@ export default function RoomPlayerPage() {
                 ? `${displayName} · Spectating`
                 : room.game_type === "codenames"
                   ? `${displayName} · ${stateRow?.codenames_team || "Unassigned"} team · ${stateRow?.codenames_role || "operative"}`
+                    : room.game_type === "coup"
+                      ? `${displayName} · ${coupView?.state?.phase === "finished" ? "Game over" : "Coup"}`
                   : `${displayName} · ${stateRow?.total_score || 0} pts · ${
                       room.game_type === "bingo"
                         ? `${stateRow?.completed_lines || 0} lines`
@@ -360,7 +407,7 @@ export default function RoomPlayerPage() {
           </div>
           {room.status === "finished" ? (
             <span className="text-sm font-semibold text-ink/50">Finished</span>
-          ) : room.game_type === "codenames" ? null : room.status === "active" && room.started_at ? (
+          ) : ["codenames", "coup"].includes(room.game_type) ? null : room.status === "active" && room.started_at ? (
             <RoomCountdown
               startedAt={room.started_at}
               durationSeconds={room.duration_seconds}
@@ -384,7 +431,7 @@ export default function RoomPlayerPage() {
           ) : null}
 
           {!stateRow?.is_spectator &&
-          room.game_type !== "codenames" &&
+          !["codenames", "coup"].includes(room.game_type) &&
           (stateRow?.is_finished || room.status === "finished") ? (
             <div className="rounded-lg bg-white/90 px-4 py-3 text-center text-sm text-ink">
               <p className="font-semibold">{statusMsg || "Your run is over."}</p>
@@ -398,6 +445,14 @@ export default function RoomPlayerPage() {
               stateRow={stateRow}
               playerId={playerId}
               onRoomChange={onCodenamesRoomChange}
+            />
+          ) : room.game_type === "coup" ? (
+            <CoupEngine
+              room={room}
+              playerId={playerId}
+              playerState={stateRow}
+              view={coupView}
+              onViewChange={onCoupViewChange}
             />
           ) : !stateRow?.is_spectator && room.game_type === "bingo" ? (
             <BingoEngine
@@ -428,7 +483,30 @@ export default function RoomPlayerPage() {
         </section>
 
         <aside className="w-full lg:max-w-xs">
-          {room.game_type === "codenames" ? (
+          {room.game_type === "coup" ? (
+            <>
+              <h2 className="font-display text-lg text-ink">At the table</h2>
+              <p className="mt-1 text-xs text-ink/50">Live influence and treasury count.</p>
+              <ol className="mt-3 flex flex-col gap-2">
+                {(coupView?.state?.players || []).map((player) => (
+                  <li key={player.id} className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${
+                    player.id === playerId ? "bg-amber-100" : "bg-white/70"
+                  } ${player.out ? "opacity-45" : ""}`}>
+                    <span className="truncate pr-2">{player.name}{player.id === playerId ? " · you" : ""}</span>
+                    <span className="shrink-0 font-mono font-semibold">
+                      {player.out ? "out" : `${player.cards} cards · ${player.coins} ◈`}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              <div className="mt-6 rounded-xl border border-ink/10 bg-white/70 p-4">
+                <h3 className="font-display text-base text-ink">The objective</h3>
+                <p className="mt-1 text-xs leading-5 text-ink/55">
+                  Keep one influence. Bluff about your characters, challenge a lie, and eliminate every rival.
+                </p>
+              </div>
+            </>
+          ) : room.game_type === "codenames" ? (
             <>
               <h2 className="font-display text-lg text-ink">Team score</h2>
               <p className="mt-1 text-xs text-ink/50">One point per revealed team card.</p>

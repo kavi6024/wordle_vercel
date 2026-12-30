@@ -20,9 +20,9 @@ const sans = DM_Sans({
 });
 
 export const metadata = {
-  title: "Team Games — Live Rooms",
+  title: "Team Games Arena — Live Rooms",
   description:
-    "Live multiplayer rooms for Wordle, Bingo, and Codenames.",
+    "Live multiplayer rooms for Wordle, Bingo, Codenames, and Coup.",
 };
 
 export default function RootLayout({ children }) {

@@ -18,6 +18,7 @@ import {
   normalizeRoomCode,
 } from "@/lib/session";
 import { pickAnswerForLevel, MAX_LEVEL, normalizeWord } from "@/lib/words";
+import { getCoupAccessToken } from "@/lib/coup";
 import {
   DEFAULT_BINGO_SIZE,
   MAX_BINGO_SIZE,
@@ -189,21 +190,33 @@ export default function HomePage() {
 
       const playerIdentifier = user?.id || getGuestSession()?.id || saveGuestSession(name).id;
 
-      const { error: upsertErr } = await supabase.from("player_game_states").upsert(
-        {
-          room_id: room.id,
-          player_identifier: playerIdentifier,
-          display_name: name,
-          current_level: 1,
-          total_score: 0,
-          is_finished: false,
-          is_spectator: room.status === "active",
-          guesses_json: { levels: {} },
-          codenames_team: room.game_type === "codenames" ? null : undefined,
-          codenames_role: room.game_type === "codenames" ? "operative" : "operative",
-        },
-        { onConflict: "room_id,player_identifier", ignoreDuplicates: true }
-      );
+      let upsertErr;
+      if (room.game_type === "coup") {
+        const { error: joinErrorResponse } = await supabase.rpc("coup_join_room", {
+          p_room_id: room.id,
+          p_player_identifier: playerIdentifier,
+          p_display_name: name,
+          p_access_token: user ? null : getCoupAccessToken(room.id, playerIdentifier, true),
+        });
+        upsertErr = joinErrorResponse;
+      } else {
+        const { error: joinErrorResponse } = await supabase.from("player_game_states").upsert(
+          {
+            room_id: room.id,
+            player_identifier: playerIdentifier,
+            display_name: name,
+            current_level: 1,
+            total_score: 0,
+            is_finished: false,
+            is_spectator: room.status === "active",
+            guesses_json: { levels: {} },
+            codenames_team: room.game_type === "codenames" ? null : undefined,
+            codenames_role: "operative",
+          },
+          { onConflict: "room_id,player_identifier", ignoreDuplicates: true }
+        );
+        upsertErr = joinErrorResponse;
+      }
       if (upsertErr) {
         setJoinError(upsertErr.message || "Could not join the room.");
         return;
@@ -311,7 +324,7 @@ export default function HomePage() {
         <section className="rounded-2xl border border-ink/10 bg-white/80 p-6 shadow-sm">
           <h2 className="font-display text-xl text-ink">Create a room</h2>
           <p className="mt-1 text-sm text-ink/55">
-            Host Wordle, Bingo, or a two-team Codenames room.
+            Host Wordle, Bingo, Codenames, or a bluff-filled Coup room.
           </p>
           {isAdmin ? (
             <form onSubmit={createRoom} className="mt-5 flex flex-col gap-3">
@@ -327,6 +340,7 @@ export default function HomePage() {
                 <option value="wordle">Wordle</option>
                 <option value="bingo">Custom Bingo</option>
                 <option value="codenames">Codenames</option>
+                <option value="coup">Coup</option>
               </select>
               {gameType === "codenames" ? (
                 <>
@@ -395,7 +409,7 @@ export default function HomePage() {
                   </p>
                 </>
               ) : null}
-              {gameType !== "codenames" ? (
+              {gameType !== "codenames" && gameType !== "coup" ? (
                 <>
                   <label className="text-sm font-medium text-ink" htmlFor="duration">
                     Duration (minutes)

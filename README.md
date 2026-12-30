@@ -3,7 +3,15 @@
 A beginner-friendly Wordle clone for ~100 teammates with a **live** leaderboard.
 Updates use Supabase Realtime WebSockets — **no polling**.
 
-The app also includes multiplayer Bingo and Codenames rooms. Codenames uses
+The app also includes multiplayer Bingo, Codenames, and Coup rooms. Coup is a
+3–6 player bluffing game: claim character abilities, challenge other players,
+protect your influence, and be the last player standing. Each player receives
+two private influence cards; server-side database functions keep hands and the
+undealt deck hidden while public moves sync through Supabase Realtime. The
+influence deck has three copies each of the Duke, Assassin, Captain, Ambassador,
+and Contessa. At 10 coins, a coup is mandatory.
+
+Codenames uses
 `codenames.txt` for the 25-word board, gives Red 9 cards and Blue 8 cards, and
 supports an optional timer for each turn. Admins can join and assign teams,
 spymasters, and operatives from the room admin page.
@@ -14,7 +22,8 @@ Operatives may guess up to that number plus one; a wrong-color or neutral card
 ends the turn, and the assassin immediately awards the opposing team the win.
 Operatives may end guessing early, but only after making at least one guess.
 
-Players who join after a room starts are spectators: they can follow live standings but won't receive a game board or take turns.
+Players who join after a room starts are spectators: they can follow the live
+board but won't receive a hand or take turns in Coup.
 
 ## What's in this repo
 
@@ -27,7 +36,7 @@ Players who join after a room starts are spectators: they can follow live standi
 | `lib/supabase.js` | Supabase browser client + env var comments |
 | `lib/wordleLogic.js` | Coloring + ranking helpers |
 | `lib/words.js` | Shared secret word + guess dictionary |
-| `supabase/schema.sql` | Table + Realtime + RLS (paste into Supabase) |
+| `supabase/schema.sql` | Table + Realtime + RLS + game operations (paste into Supabase) |
 | `.env.local.example` | Env var template |
 
 ---

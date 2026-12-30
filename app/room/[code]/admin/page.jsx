@@ -10,6 +10,7 @@ import Link from "next/link";
 import AdminDashboard from "@/components/AdminDashboard";
 import BingoAdminDashboard from "@/components/BingoAdminDashboard";
 import CodenamesAdminDashboard from "@/components/CodenamesAdminDashboard";
+import CoupAdminDashboard from "@/components/CoupAdminDashboard";
 import RoomCountdown from "@/components/RoomCountdown";
 import { supabase, isSupabaseConfigured, subscribeToTable } from "@/lib/supabase";
 import { shuffleBingoCard } from "@/lib/bingoScoring";
@@ -93,6 +94,19 @@ export default function RoomAdminPage() {
     if (!room || !isRoomOwner) return;
     setBusy(true);
     setMessage("");
+    if (room.game_type === "coup") {
+      const { data, error } = await supabase.rpc("coup_start_game", {
+        p_room_id: room.id,
+      });
+      setBusy(false);
+      if (error) {
+        setMessage(error.message);
+      } else {
+        setRoom({ ...room, status: "active", coup_state: data });
+        setMessage("Coup has begun. The first player is up.");
+      }
+      return;
+    }
     if (room.game_type === "codenames") {
       try {
         const { data: players, error: playersError } = await supabase
@@ -274,14 +288,16 @@ export default function RoomAdminPage() {
             </h1>
             <p className="text-sm text-ink/55">
               Status: <strong>{room.status}</strong>
-              {room.game_type === "codenames"
+              {room.game_type === "coup"
+                ? " · Coup · 3–6 players"
+                : room.game_type === "codenames"
                 ? ` · ${room.timer_enabled ? `${Math.round(room.duration_seconds / 60)} min per turn` : "No turn timer"}`
                 : ` · Duration ${Math.round(room.duration_seconds / 60)} min`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {room.status === "active" && room.started_at && room.game_type !== "codenames" ? (
+            {room.status === "active" && room.started_at && !["codenames", "coup"].includes(room.game_type) ? (
               <RoomCountdown
                 startedAt={room.started_at}
                 durationSeconds={room.duration_seconds}
@@ -325,8 +341,8 @@ export default function RoomAdminPage() {
         {room.status === "lobby" ? (
           <div className="mb-8 rounded-xl border border-dashed border-accent/40 bg-accent/5 px-4 py-4 text-sm text-ink/70">
             Share code <strong className="font-mono text-ink">{roomCode}</strong> with players.
-            When everyone is in the lobby, click <strong>Start Game</strong> — clients sync the
-            countdown over Realtime WebSockets (no polling).
+            When everyone is in the lobby, click <strong>Start Game</strong>. The live game state
+            syncs over Realtime WebSockets.
           </div>
         ) : null}
 
@@ -341,6 +357,8 @@ export default function RoomAdminPage() {
             canControl={isRoomOwner}
             profile={profile}
           />
+        ) : room.game_type === "coup" ? (
+          <CoupAdminDashboard room={room} roomCode={roomCode} />
         ) : (
           <AdminDashboard
             roomId={room.id}
