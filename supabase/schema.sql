@@ -951,7 +951,11 @@ begin
         when 'assassinate' then array['Contessa']
         else array['Captain', 'Ambassador']
       end;
-      responders := jsonb_build_array(target);
+      responders := case when exists (
+        select 1 from jsonb_array_elements(result->'players') as player(value)
+        where player.value->>'id' = target
+          and coalesce((player.value->>'out')::boolean, false) = false
+      ) then jsonb_build_array(target) else '[]'::jsonb end;
     end if;
 
     result := jsonb_set(result, '{action,block_checked}', 'true'::jsonb);
